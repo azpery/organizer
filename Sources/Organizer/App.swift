@@ -10,7 +10,7 @@ struct OrganizerApp: App {
         WindowGroup("Organizer", id: "main") {
             ContentView()
                 .environmentObject(store)
-                .frame(minWidth: 980, minHeight: 640)
+                .frame(minWidth: 640, minHeight: 480)
         }
         .windowToolbarStyle(.unified(showsTitle: true))
 
@@ -18,11 +18,26 @@ struct OrganizerApp: App {
             if let taskId {
                 TaskDetailView(taskId: taskId)
                     .environmentObject(store)
-                    .frame(minWidth: 880, minHeight: 560)
+                    .frame(minWidth: 640, minHeight: 480)
             }
         }
         .defaultSize(width: 1180, height: 820)
         .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Nouvel onglet") { WindowTabs.open(as: .tab) }
+                    .keyboardShortcut("t")
+                Button("Nouvelle fenêtre") { WindowTabs.open(as: .window) }
+                    .keyboardShortcut("n")
+            }
+            CommandGroup(before: .windowArrangement) {
+                Button("Ouvrir à côté") { WindowTabs.open(as: .side) }
+                    .keyboardShortcut("n", modifiers: [.command, .option])
+                Button("Placer côte à côte") { WindowTabs.sideBySide() }
+                    .keyboardShortcut(.rightArrow, modifiers: [.command, .option, .control])
+                Button("Détacher l’onglet dans une fenêtre") { WindowTabs.detach() }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+                Divider()
+            }
             CommandMenu("Chrono") {
                 Button(store.runningEntry == nil ? "Démarrer le chrono" : "Arrêter le chrono") {
                     if store.runningEntry != nil { store.stopTimer() }
@@ -48,6 +63,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Store.shared.startMailPolling()
             Store.shared.startJiraPolling()
         }
+    }
+
+    /// "+" button of the native tab bar.
+    @objc func newWindowForTab(_ sender: Any?) {
+        Task { @MainActor in WindowTabs.open(as: .tab) }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

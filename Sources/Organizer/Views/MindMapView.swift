@@ -2,7 +2,7 @@ import SwiftUI
 
 struct MindMapView: View {
     @EnvironmentObject var store: Store
-    @AppStorage("mindmap.selected") private var selectedId = ""
+    @SceneStorage("mindmap.selected") private var selectedId = ""
     @State private var search = ""
 
     private var maps: [MindMap] {
@@ -114,6 +114,8 @@ struct MindMapEditor: View {
     @State private var showInfo = false
     @State private var viewport: CGSize = .zero
     @State private var didFit = false
+    /// Root branch isolated by the legend (others are dimmed).
+    @State private var focusBranch: String?
     @FocusState private var canvasFocused: Bool
     @FocusState private var fieldFocused: Bool
 
@@ -125,6 +127,7 @@ struct MindMapEditor: View {
             VStack(spacing: 0) {
                 header(map)
                 Divider()
+                legend(map)
                 canvas(map, layout)
             }
             .onReceive(NotificationCenter.default.publisher(for: .mindMapEditRoot)) { note in
@@ -169,6 +172,44 @@ struct MindMapEditor: View {
         .padding(.horizontal, 16).padding(.vertical, 9)
     }
 
+    /// Root branches as chips: click to isolate one, again to show everything.
+    @ViewBuilder
+    private func legend(_ map: MindMap) -> some View {
+        let branches = map.root.map { map.children(of: $0.id) } ?? []
+        if branches.count > 1 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(Array(branches.enumerated()), id: \.element.id) { i, b in
+                        let hex = b.colorHex ?? MindLayout.palette[i % MindLayout.palette.count]
+                        let on = focusBranch == b.id
+                        Button {
+                            withAnimation(.easeOut(duration: 0.2)) { focusBranch = on ? nil : b.id }
+                        } label: {
+                            HStack(spacing: 7) {
+                                Circle().fill(MindPalette.color(hex)).frame(width: 9, height: 9)
+                                Text(b.title.isEmpty ? "Idée" : b.title).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                            }
+                            .padding(.leading, 10).padding(.trailing, 12).padding(.vertical, 5)
+                            .background(Capsule().fill(Color(nsColor: .controlBackgroundColor)))
+                            .overlay(Capsule().strokeBorder(on ? MindPalette.color(hex) : Color.primary.opacity(0.14), lineWidth: on ? 1.5 : 1))
+                            .opacity(focusBranch == nil || on ? 1 : 0.55)
+                        }
+                        .buttonStyle(.plain)
+                        .help(on ? "Tout afficher" : "Isoler cette branche")
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+            }
+            Divider()
+        }
+    }
+
+    private func dimmed(_ id: String, _ layout: MindLayout) -> Bool {
+        guard let f = focusBranch else { return false }
+        guard let b = layout.branch[id] else { return false } // root
+        return b != f
+    }
+
     private var shortcuts: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Raccourcis").font(.headline).padding(.bottom, 4)
@@ -205,7 +246,7 @@ struct MindMapEditor: View {
                 .contentShape(Rectangle())
                 .onTapGesture { commitEdit(); selected = nil; canvasFocused = true }
             }
-            .background(dotGrid)
+            .background(Color(nsColor: .textBackgroundColor))
             .background(GeometryReader { g in
                 Color.clear
                     .onAppear { viewport = g.size; autoFit(layout) }
@@ -226,40 +267,30 @@ struct MindMapEditor: View {
         .onKeyPress(phases: .down) { press in handleKey(press, map: map, layout: layout) }
     }
 
-    private var dotGrid: some View {
-        Canvas { ctx, size in
-            let step: CGFloat = 22
-            var y: CGFloat = 0
-            while y < size.height {
-                var x: CGFloat = 0
-                while x < size.width {
-                    ctx.fill(Path(ellipseIn: CGRect(x: x, y: y, width: 1.6, height: 1.6)), with: .color(.primary.opacity(0.09)))
-                    x += step
-                }
-                y += step
-            }
-        }
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
-    }
-
     private func edges(_ map: MindMap, _ layout: MindLayout) -> some View {
         Canvas { ctx, _ in
             for n in map.nodes {
-                guard let pid = n.parentId, let f = layout.frames[n.id], let pf = layout.frames[pid] else { continue }
-                let s = layout.side[n.id] ?? 1
+                guard let pid = n.parentId, let f0 = layout.frames[n.id], let pf = layout.frames[pid] else { continue }
+                let s = CGFloat(layout.side[n.id] ?? 1)
                 let d = layout.depth[n.id] ?? 1
+                let pd = layout.depth[pid] ?? 0
                 let offset = n.id == dragId ? dragOffset : .zero
-                let start = CGPoint(x: s == 1 ? pf.maxX : pf.minX, y: pf.midY)
-                let endFrame = f.offsetBy(dx: offset.width, dy: offset.height)
-                let end = CGPoint(x: s == 1 ? endFrame.minX : endFrame.maxX, y: endFrame.midY)
-                let start2 = d == 1 ? CGPoint(x: pf.midX + (pf.width / 2 - 6) * CGFloat(s), y: pf.midY) : start
+                let f = f0.offsetBy(dx: offset.width, dy: offset.height)
+                // start: edge of the parent's box, or the end of its title for leaf-style parents
+                let startX = s > 0 ? pf.maxX : pf.minX
+                let start = CGPoint(x: pd >= 2 ? startX + 4 * s : startX, y: layout.anchor[pid] ?? pf.midY)
+                // end: inner edge of a branch capsule, or just before the dot of a leaf
+                let endY = (layout.anchor[n.id] ?? f0.midY) + offset.height
+                let inner = s > 0 ? f.minX : f.maxX
+                let end = d >= 2 ? CGPoint(x: inner + s * (MindLayout.padding(depth: d).width + 4 - 8), y: endY) : CGPoint(x: inner, y: endY)
                 var p = Path()
-                p.move(to: start2)
-                let dx = (end.x - start2.x) * 0.5
-                p.addCurve(to: end, control1: CGPoint(x: start2.x + dx, y: start2.y), control2: CGPoint(x: end.x - dx, y: end.y))
-                let color = Color(hex: layout.color[n.id] ?? "#888888")
-                ctx.stroke(p, with: .color(color.opacity(d == 1 ? 0.85 : 0.6)),
-                           style: StrokeStyle(lineWidth: d == 1 ? 3 : d == 2 ? 2 : 1.4, lineCap: .round))
+                p.move(to: start)
+                let mx = (start.x + end.x) / 2
+                p.addCurve(to: end, control1: CGPoint(x: mx, y: start.y), control2: CGPoint(x: mx, y: end.y))
+                let color = MindPalette.color(layout.color[n.id] ?? "#8A5A3C")
+                let fade = dimmed(n.id, layout) ? 0.16 : 1
+                ctx.stroke(p, with: .color(color.opacity((d == 1 ? 1 : d == 2 ? 0.55 : 0.45) * fade)),
+                           style: StrokeStyle(lineWidth: d == 1 ? 2.5 : d == 2 ? 1.3 : 1.1, lineCap: .round))
             }
         }
         .allowsHitTesting(false)
@@ -269,7 +300,7 @@ struct MindMapEditor: View {
     private func nodeView(_ n: MindNode, map: MindMap, layout: MindLayout) -> some View {
         let f = layout.frames[n.id]!
         let depth = layout.depth[n.id] ?? 0
-        let color = Color(hex: layout.color[n.id] ?? "#5B5BD6")
+        let color = layout.color[n.id].map(MindPalette.color) ?? Color.primary
         let isDragging = dragId == n.id
         MindNodeView(node: n, depth: depth, color: color,
                      selected: selected == n.id, editing: editingId == n.id,
@@ -286,6 +317,7 @@ struct MindMapEditor: View {
                      onToggle: { mutate { m in if let i = m.index(n.id) { m.nodes[i].collapsed.toggle() } } },
                      onOpenTask: { if let t = n.taskId { openWindow(id: "task", value: t) } })
             .frame(width: f.width, height: f.height)
+            .opacity(dimmed(n.id, layout) ? 0.16 : 1)
             .position(x: f.midX + (isDragging ? dragOffset.width : 0), y: f.midY + (isDragging ? dragOffset.height : 0))
             .zIndex(isDragging ? 10 : editingId == n.id ? 5 : 1)
             .onTapGesture(count: 2) { beginEdit(n.id) }
@@ -338,7 +370,7 @@ struct MindMapEditor: View {
             Button("Automatique") { mutate { m in if let i = m.index(n.id) { m.nodes[i].colorHex = nil } } }
             ForEach(MindLayout.palette, id: \.self) { hex in
                 Button { mutate { m in if let i = m.index(n.id) { m.nodes[i].colorHex = hex } } } label: {
-                    Label { Text(colorName(hex)) } icon: { Image(systemName: "circle.fill").foregroundStyle(Color(hex: hex)) }
+                    Label { Text(MindPalette.entry(hex)?.name ?? hex) } icon: { Image(systemName: "circle.fill").foregroundStyle(MindPalette.color(hex)) }
                 }
             }
         } label: { Label("Couleur", systemImage: "paintpalette") }
@@ -356,11 +388,6 @@ struct MindMapEditor: View {
     private func openNote(_ id: String) {
         UserDefaults.standard.set(id, forKey: "notes.selected")
         UserDefaults.standard.set(SidebarItem.notes.rawValue, forKey: "sidebar")
-    }
-
-    private func colorName(_ hex: String) -> String {
-        ["#7C5CFF": "Violet", "#FF6B6B": "Rouge", "#22B07D": "Vert", "#FF9F1C": "Orange", "#2E9BFF": "Bleu",
-         "#E84393": "Rose", "#00B8A9": "Turquoise", "#A0785A": "Brun"][hex] ?? hex
     }
 
     // MARK: Actions
@@ -566,6 +593,7 @@ struct MindMapEditor: View {
 
 // MARK: - Node
 
+/// Root: solid block; branches (depth 1): outlined capsules; deeper ideas: dot + title + detail lines.
 struct MindNodeView: View {
     let node: MindNode
     let depth: Int
@@ -586,94 +614,149 @@ struct MindNodeView: View {
     let onToggle: () -> Void
     let onOpenTask: () -> Void
 
-    private var radius: CGFloat { depth == 0 ? 16 : depth == 1 ? 12 : 8 }
-    private var font: Font { Font(MindLayout.font(depth: depth)) }
     private var pad: CGSize { MindLayout.padding(depth: depth) }
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if let task {
-                Button(action: onOpenTask) {
-                    Image(systemName: task.status.icon)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(depth == 0 ? .white : task.status.color)
-                }
-                .buttonStyle(.plain)
-                .help("\(task.jiraKey.map { "\($0) · " } ?? "")\(task.status.label) — ouvrir la tâche")
-            }
-            if hasNote {
-                Button(action: onOpenNote) {
-                    Image(systemName: "note.text").font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(depth == 0 ? .white : .secondary)
-                }
-                .buttonStyle(.plain)
-                .help("Ouvrir la note")
-            }
-            if editing {
-                TextField("Idée", text: $draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(font)
-                    .foregroundStyle(textColor)
-                    .multilineTextAlignment(depth == 0 ? .center : .leading)
-                    .focused(fieldFocused)
-                    .onSubmit(onCommit)
-                    .onKeyPress(.tab) { onTab(); return .handled }
-                    .onKeyPress(.return, phases: .down) { press in
-                        if press.modifiers.contains(.shift) { return .ignored }
-                        onCommit(); return .handled
-                    }
-                    .onExitCommand(perform: onCancel)
-            } else {
-                Text(node.text.isEmpty ? "Idée" : node.text)
-                    .font(font)
-                    .foregroundStyle(node.text.isEmpty ? textColor.opacity(0.4) : textColor)
-                    .strikethrough(task?.status == .done, color: textColor.opacity(0.6))
-                    .multilineTextAlignment(depth == 0 ? .center : .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if busy { ProgressView().controlSize(.mini) }
+    private var leaf: Bool { depth >= 2 }
+    /// Left-side leaves read towards the centre: right-aligned, dot on the right.
+    private var trailing: Bool { leaf && side == -1 }
+    private var align: HorizontalAlignment { depth <= 1 ? .center : trailing ? .trailing : .leading }
+    private var textAlign: TextAlignment { depth <= 1 ? .center : trailing ? .trailing : .leading }
+    private var titleColor: Color {
+        switch depth {
+        case 0: Color(nsColor: .textBackgroundColor)
+        case 1: color
+        default: .primary
         }
-        .padding(.horizontal, pad.width).padding(.vertical, pad.height)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: depth == 0 ? .center : .leading)
-        .background(background)
-        .overlay(
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(selected ? Color.accentColor : border, lineWidth: selected ? 2.5 : 1)
-        )
-        .shadow(color: .black.opacity(depth == 0 ? 0.18 : selected ? 0.12 : 0.05), radius: depth == 0 ? 10 : 4, y: 2)
-        .overlay(alignment: side == -1 ? .leading : .trailing) {
-            if hiddenCount > 0 {
-                Button(action: onToggle) {
-                    Text("\(hiddenCount)")
-                        .font(.system(size: 10, weight: .bold).monospacedDigit())
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Capsule().fill(color))
-                }
-                .buttonStyle(.plain)
-                .offset(x: side == -1 ? -14 : 14)
-                .help("Déplier")
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: radius))
     }
 
-    private var textColor: Color { depth == 0 ? .white : .primary }
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            if leaf && !trailing { dot }
+            content
+            if leaf && trailing { dot }
+        }
+        .padding(.horizontal, pad.width).padding(.vertical, pad.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: depth <= 1 ? .center : trailing ? .topTrailing : .topLeading)
+        .background(background)
+        .overlay(selectionRing)
+        .overlay(alignment: side == -1 ? .leading : .trailing) { collapsedBadge }
+        .contentShape(shape)
+    }
 
-    private var border: Color {
+    private var dot: some View {
+        Circle().fill(color).frame(width: 8, height: 8)
+            .frame(width: MindLayout.dotArea, height: MindLayout.titleLineHeight(depth: depth), alignment: trailing ? .trailing : .leading)
+            .offset(x: trailing ? 0 : -2)
+    }
+
+    @ViewBuilder private var content: some View {
+        VStack(alignment: align, spacing: MindLayout.lineSpacing) {
+            HStack(spacing: 6) {
+                badges
+                if editing {
+                    TextField("Idée", text: $draft, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(Font(MindLayout.font(depth: depth)))
+                        .foregroundStyle(titleColor)
+                        .multilineTextAlignment(textAlign)
+                        .focused(fieldFocused)
+                        .onSubmit(onCommit)
+                        .onKeyPress(.tab) { onTab(); return .handled }
+                        .onKeyPress(.return, phases: .down) { press in
+                            if press.modifiers.contains(.shift) { return .ignored }
+                            onCommit(); return .handled
+                        }
+                        .onExitCommand(perform: onCancel)
+                } else {
+                    Text(node.title.isEmpty ? "Idée" : node.title)
+                        .font(Font(MindLayout.font(depth: depth)))
+                        .foregroundStyle(node.title.isEmpty ? titleColor.opacity(0.4) : titleColor)
+                        .strikethrough(task?.status == .done, color: titleColor.opacity(0.6))
+                        .multilineTextAlignment(textAlign)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if busy { ProgressView().controlSize(.mini) }
+            }
+            .frame(maxWidth: .infinity, alignment: depth <= 1 ? .center : trailing ? .trailing : .leading)
+            if !editing {
+                ForEach(Array(node.details.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(Font(MindLayout.detailFont(line)))
+                        .foregroundStyle(detailColor(line))
+                        .multilineTextAlignment(textAlign)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func detailColor(_ line: String) -> Color {
+        if depth == 0 { return titleColor.opacity(0.75) }
+        return line.hasPrefix("→") ? color : .secondary
+    }
+
+    @ViewBuilder private var badges: some View {
+        if let task {
+            Button(action: onOpenTask) {
+                Image(systemName: task.status.icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(depth == 0 ? titleColor : task.status.color)
+            }
+            .buttonStyle(.plain)
+            .help("\(task.jiraKey.map { "\($0) · " } ?? "")\(task.status.label) — ouvrir la tâche")
+        }
+        if hasNote {
+            Button(action: onOpenNote) {
+                Image(systemName: "note.text").font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(depth == 0 ? titleColor : .secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Ouvrir la note")
+        }
+    }
+
+    private var shape: AnyShape {
         switch depth {
-        case 0: .clear
-        case 1: color.opacity(0.55)
-        default: Color.primary.opacity(0.12)
+        case 0: AnyShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        case 1: AnyShape(Capsule())
+        default: AnyShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
     }
 
     @ViewBuilder private var background: some View {
-        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         switch depth {
-        case 0: shape.fill(LinearGradient(colors: [color, color.opacity(0.75)], startPoint: .topLeading, endPoint: .bottomTrailing))
-        case 1: shape.fill(Color(nsColor: .controlBackgroundColor)).overlay(shape.fill(color.opacity(0.14)))
-        default: shape.fill(Color(nsColor: .controlBackgroundColor))
+        case 0:
+            shape.fill(node.colorHex == nil ? Color.primary : color)
+                .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
+        case 1:
+            shape.fill(Color(nsColor: .textBackgroundColor))
+                .overlay(shape.stroke(color, lineWidth: 2))
+        default:
+            shape.fill(selected ? Color.accentColor.opacity(0.10) : .clear)
+        }
+    }
+
+    @ViewBuilder private var selectionRing: some View {
+        if selected {
+            switch depth {
+            case 0: shape.stroke(Color.accentColor, lineWidth: 2.5).padding(-4)
+            case 1: shape.stroke(Color.accentColor, lineWidth: 2.5).padding(-4)
+            default: shape.stroke(Color.accentColor.opacity(0.7), lineWidth: 1.5)
+            }
+        }
+    }
+
+    @ViewBuilder private var collapsedBadge: some View {
+        if hiddenCount > 0 {
+            Button(action: onToggle) {
+                Text("\(hiddenCount)")
+                    .font(.system(size: 10, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Capsule().fill(color))
+            }
+            .buttonStyle(.plain)
+            .offset(x: side == -1 ? -14 : 14)
+            .help("Déplier")
         }
     }
 }

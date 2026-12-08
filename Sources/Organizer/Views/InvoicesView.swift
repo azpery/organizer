@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 
 struct InvoicesView: View {
     @EnvironmentObject var store: Store
-    @AppStorage("invoices.selected") private var selectedId = ""
+    @SceneStorage("invoices.selected") private var selectedId = ""
     @State private var statusFilter: InvoiceStatus?
     @State private var showNew = false
 

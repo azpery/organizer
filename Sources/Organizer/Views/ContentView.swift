@@ -47,14 +47,16 @@ enum SidebarItem: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @EnvironmentObject var store: Store
-    @AppStorage("sidebar") private var selectionRaw = SidebarItem.timer.rawValue
+    @SceneStorage("sidebar") private var selectionRaw = SidebarItem.timer.rawValue
     private var selection: Binding<SidebarItem?> {
         Binding(get: { SidebarItem(rawValue: selectionRaw) ?? .timer }, set: { selectionRaw = ($0 ?? .timer).rawValue })
     }
     @Environment(\.openWindow) private var openWindow
+    @State private var window: NSWindow?
+    @State private var columns: NavigationSplitViewVisibility = .all
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             List(selection: selection) {
                 Section("Organizer") {
                     ForEach([SidebarItem.today, .assistant, .timer, .board, .backlog, .mindmap, .genart, .notes, .artifacts, .reports, .invoices]) { item in
@@ -93,6 +95,19 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(nsColor: .windowBackgroundColor))
         }
+        // Narrow window (side by side): fold the sidebar; it comes back when the window widens.
+        .onGeometryChange(for: Bool.self) { $0.size.width < 900 } action: { narrow in
+            withAnimation(.snappy) { columns = narrow ? .detailOnly : .all }
+        }
+        .background(WindowReader { w in
+            window = w
+            if let s = WindowTabs.adopt(w) { selectionRaw = s.rawValue }
+            else if Demo.active, let s = UserDefaults.standard.string(forKey: "sidebar") { selectionRaw = s } // scripts/screenshots.sh
+            WindowTabs.track(w, section: SidebarItem(rawValue: selectionRaw) ?? .timer)
+        })
+        .onChange(of: selectionRaw) { _, new in
+            if let window { WindowTabs.track(window, section: SidebarItem(rawValue: new) ?? .timer) }
+        }
         .onAppear {
             WindowOpener.open = { openWindow(id: "main") }
             WindowOpener.openTask = { openWindow(id: "task", value: $0) }
@@ -128,6 +143,11 @@ struct ContentView: View {
             Image(systemName: item.icon)
         }
         .tag(item)
+        .contextMenu {
+            Button("Ouvrir dans un nouvel onglet") { WindowTabs.open(item, as: .tab) }
+            Button("Ouvrir à côté") { WindowTabs.open(item, as: .side) }
+            Button("Ouvrir dans une nouvelle fenêtre") { WindowTabs.open(item, as: .window) }
+        }
     }
 
     private func badge(_ item: SidebarItem) -> Int? {

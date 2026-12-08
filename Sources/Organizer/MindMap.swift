@@ -109,10 +109,10 @@ struct MindMap: Codable, Identifiable, Hashable {
     /// Indented Markdown outline (for notes and the API).
     @MainActor func markdown(store: Store? = nil) -> String {
         guard let root else { return "" }
-        var lines = ["# \(root.text)", ""]
+        var lines = ["# \(root.title)", ""] + root.details.map { "> \($0)" } + (root.details.isEmpty ? [] : [""])
         func walk(_ id: String, depth: Int) {
             for c in children(of: id) {
-                var line = String(repeating: "  ", count: depth) + "- " + c.text
+                var line = String(repeating: "  ", count: depth) + "- " + ([c.title] + c.details).joined(separator: " — ")
                 if let t = c.taskId, let task = store?.task(t) {
                     let key = task.jiraKey.flatMap { c.text.contains($0) ? nil : "\($0) " } ?? ""
                     line += " — \(key)[\(task.status.label)]"
@@ -160,9 +160,9 @@ extension Store {
     func upsertMindMap(_ m: MindMap, touch: Bool = true) -> MindMap {
         var m = m
         if touch { m.updatedAt = Date() }
-        if let root = m.root, let i = m.index(root.id), m.nodes[i].text != m.title {
-            // the root node *is* the title
-            m.title = m.nodes[i].text.isEmpty ? m.title : m.nodes[i].text
+        if let root = m.root, root.title != m.title {
+            // the root node *is* the title (its first line)
+            m.title = root.title.isEmpty ? m.title : root.title
         }
         do { try db.saveJSON("mindmaps", m) } catch { lastError = "\(error)" }
         if let i = mindmaps.firstIndex(where: { $0.id == m.id }) { mindmaps[i] = m } else { mindmaps.insert(m, at: 0) }
@@ -192,6 +192,44 @@ extension Store {
     }
 }
 
+// MARK: - Palette
+
+/// Branch colours: muted tones with a lighter variant for dark mode. Stored by their light hex.
+enum MindPalette {
+    struct Entry { let light: String; let dark: String; let name: String }
+    static let entries: [Entry] = [
+        Entry(light: "#0E7472", dark: "#3CC2BD", name: "Turquoise"),
+        Entry(light: "#4652C9", dark: "#8B95FF", name: "Indigo"),
+        Entry(light: "#A86A12", dark: "#E8A948", name: "Ocre"),
+        Entry(light: "#B8395F", dark: "#F0759A", name: "Framboise"),
+        Entry(light: "#2F7D36", dark: "#6CC472", name: "Vert"),
+        Entry(light: "#7A3FC4", dark: "#B98AF5", name: "Violet"),
+        Entry(light: "#1F6FB2", dark: "#5AA9F0", name: "Bleu"),
+        Entry(light: "#8A5A3C", dark: "#C99A78", name: "Brun"),
+    ]
+    /// Colours of the first palette, mapped to the current one.
+    private static let legacy = ["#00B8A9": "#0E7472", "#7C5CFF": "#7A3FC4", "#FF9F1C": "#A86A12", "#E84393": "#B8395F",
+                                 "#22B07D": "#2F7D36", "#2E9BFF": "#1F6FB2", "#FF6B6B": "#B8395F", "#A0785A": "#8A5A3C"]
+
+    static func entry(_ hex: String) -> Entry? {
+        let h = legacy[hex.uppercased()] ?? hex.uppercased()
+        return entries.first { $0.light == h }
+    }
+
+    static func color(_ hex: String) -> Color {
+        guard let e = entry(hex) else { return Color(hex: hex) }
+        return Color(nsColor: NSColor(name: nil) { ap in
+            NSColor(Color(hex: ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? e.dark : e.light))
+        })
+    }
+}
+
+extension MindNode {
+    /// First line: the idea; following lines: details (a line starting with "→" is highlighted).
+    var title: String { text.components(separatedBy: "\n").first ?? "" }
+    var details: [String] { Array(text.components(separatedBy: "\n").dropFirst()).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
+}
+
 // MARK: - Layout
 
 struct MindLayout {
@@ -199,30 +237,70 @@ struct MindLayout {
     var side: [String: Int] = [:]
     var depth: [String: Int] = [:]
     var color: [String: String] = [:]
+    /// Root branch each node belongs to (for the branch focus).
+    var branch: [String: String] = [:]
+    /// y of the title line (edges attach there for leaf-style nodes).
+    var anchor: [String: CGFloat] = [:]
     var hiddenCount: [String: Int] = [:]
     var size: CGSize = .zero
 
-    static let palette = ["#7C5CFF", "#FF6B6B", "#22B07D", "#FF9F1C", "#2E9BFF", "#E84393", "#00B8A9", "#A0785A"]
-    static let hGap: CGFloat = 54
-    static let margin: CGFloat = 80
+    static var palette: [String] { MindPalette.entries.map(\.light) }
+    static let margin: CGFloat = 70
+    /// Leaf-style nodes (depth ≥ 2): dot + gap before the text.
+    static let dotArea: CGFloat = 16
+
+    static func hGap(childDepth d: Int) -> CGFloat { d == 1 ? 72 : d == 2 ? 56 : 40 }
+    static func vGap(_ d: Int) -> CGFloat { d <= 1 ? 28 : 12 }
 
     static func font(depth: Int) -> NSFont {
         switch depth {
-        case 0: .systemFont(ofSize: 18, weight: .bold)
-        case 1: .systemFont(ofSize: 15, weight: .semibold)
-        default: .systemFont(ofSize: 13, weight: .regular)
+        case 0: .systemFont(ofSize: 19, weight: .bold)
+        case 1: .systemFont(ofSize: 15, weight: .bold)
+        case 2: .systemFont(ofSize: 14, weight: .semibold)
+        default: .systemFont(ofSize: 13, weight: .medium)
         }
     }
 
-    static func padding(depth: Int) -> CGSize { depth == 0 ? CGSize(width: 22, height: 14) : depth == 1 ? CGSize(width: 15, height: 9) : CGSize(width: 11, height: 6) }
+    static func detailFont(_ line: String) -> NSFont {
+        line.hasPrefix("→") ? .systemFont(ofSize: 12.5, weight: .regular) : .monospacedSystemFont(ofSize: 11, weight: .regular)
+    }
+
+    static let lineSpacing: CGFloat = 3
+
+    static func padding(depth: Int) -> CGSize {
+        switch depth {
+        case 0: CGSize(width: 24, height: 14)
+        case 1: CGSize(width: 20, height: 9)
+        default: CGSize(width: 6, height: 4)
+        }
+    }
+
+    private static func textSize(_ s: String, font: NSFont, maxW: CGFloat) -> CGSize {
+        let r = ((s.isEmpty ? "Idée" : s) as NSString).boundingRect(with: CGSize(width: maxW, height: 2000), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font])
+        return CGSize(width: ceil(r.width) + 4, height: ceil(r.height)) // SwiftUI renders slightly wider than AppKit measures
+    }
 
     static func measure(_ text: String, depth: Int, extra: CGFloat) -> CGSize {
-        let maxW: CGFloat = depth == 0 ? 280 : 230
-        let str = text.isEmpty ? "Idée" : text
-        let r = (str as NSString).boundingRect(with: CGSize(width: maxW, height: 1000), options: [.usesLineFragmentOrigin, .usesFontLeading],
-                                               attributes: [.font: font(depth: depth)])
+        let lines = text.components(separatedBy: "\n")
+        let title = lines.first ?? ""
+        let details = lines.dropFirst().filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let maxW: CGFloat = depth == 0 ? 300 : depth == 1 ? 240 : 320
+        let t = textSize(title, font: font(depth: depth), maxW: maxW)
+        var w = t.width + extra, h = t.height
+        for d in details {
+            let sz = textSize(d, font: detailFont(d), maxW: maxW)
+            w = max(w, sz.width); h += sz.height + lineSpacing
+        }
         let pad = padding(depth: depth)
-        return CGSize(width: max(depth == 0 ? 120 : 60, ceil(r.width) + extra) + pad.width * 2, height: ceil(r.height) + pad.height * 2)
+        let minW: CGFloat = depth == 0 ? 160 : depth == 1 ? 170 : 40
+        let lead: CGFloat = depth >= 2 ? dotArea : 0
+        return CGSize(width: max(minW, w + pad.width * 2 + lead), height: h + pad.height * 2)
+    }
+
+    /// Height of the first title line, for the anchor of leaf-style nodes.
+    static func titleLineHeight(depth: Int) -> CGFloat {
+        let f = font(depth: depth)
+        return ceil(f.ascender - f.descender + f.leading)
     }
 
     init() {}
@@ -239,7 +317,6 @@ struct MindLayout {
             kidsCache[n.id] = k
             return k
         }
-        func vGap(_ d: Int) -> CGFloat { d <= 1 ? 26 : 10 }
         func measureTree(_ n: MindNode, d: Int) {
             depth[n.id] = d
             let text = n.id == editingId ? draft : n.text
@@ -247,28 +324,34 @@ struct MindLayout {
             if n.collapsed { hiddenCount[n.id] = map.descendants(of: n.id).count }
             let k = kids(n)
             k.forEach { measureTree($0, d: d + 1) }
-            let childH = k.reduce(0) { $0 + subtree[$1.id]! } + vGap(d + 1) * CGFloat(max(0, k.count - 1))
+            let childH = k.reduce(0) { $0 + subtree[$1.id]! } + MindLayout.vGap(d + 1) * CGFloat(max(0, k.count - 1))
             subtree[n.id] = max(sizes[n.id]!.height, childH)
         }
         measureTree(root, d: 0)
 
-        func place(_ n: MindNode, centerY: CGFloat, edgeX: CGFloat, side s: Int, colorHex: String) {
+        func place(_ n: MindNode, centerY: CGFloat, edgeX: CGFloat, side s: Int, colorHex: String, branchId: String) {
             let sz = sizes[n.id]!
+            let d = depth[n.id]!
             let x = s == 1 ? edgeX : edgeX - sz.width
-            frames[n.id] = CGRect(x: x, y: centerY - sz.height / 2, width: sz.width, height: sz.height)
+            let f = CGRect(x: x, y: centerY - sz.height / 2, width: sz.width, height: sz.height)
+            frames[n.id] = f
             side[n.id] = s
-            color[n.id] = n.colorHex ?? colorHex
-            layoutChildren(kids(n), parentFrame: frames[n.id]!, side: s, colorFor: { _, _ in n.colorHex ?? colorHex }, depth: depth[n.id]! + 1)
+            branch[n.id] = branchId
+            let c = n.colorHex ?? colorHex
+            color[n.id] = c
+            anchor[n.id] = d >= 2 ? f.minY + MindLayout.padding(depth: d).height + MindLayout.titleLineHeight(depth: d) / 2 : f.midY
+            layoutChildren(kids(n), parentFrame: f, parentAnchor: anchor[n.id]!, side: s, colorFor: { _ in c }, branchFor: { _ in branchId }, depth: d + 1)
         }
-        func layoutChildren(_ k: [MindNode], parentFrame: CGRect, side s: Int, colorFor: (MindNode, Int) -> String, depth d: Int) {
+        func layoutChildren(_ k: [MindNode], parentFrame: CGRect, parentAnchor: CGFloat, side s: Int, colorFor: (MindNode) -> String, branchFor: (MindNode) -> String, depth d: Int) {
             guard !k.isEmpty else { return }
-            let total = k.reduce(0) { $0 + subtree[$1.id]! } + vGap(d) * CGFloat(k.count - 1)
-            var y = parentFrame.midY - total / 2
-            let edge = s == 1 ? parentFrame.maxX + MindLayout.hGap : parentFrame.minX - MindLayout.hGap
-            for (i, c) in k.enumerated() {
+            let total = k.reduce(0) { $0 + subtree[$1.id]! } + MindLayout.vGap(d) * CGFloat(k.count - 1)
+            var y = (d >= 3 ? parentAnchor : parentFrame.midY) - total / 2
+            let gap = MindLayout.hGap(childDepth: d)
+            let edge = s == 1 ? parentFrame.maxX + gap : parentFrame.minX - gap
+            for c in k {
                 let h = subtree[c.id]!
-                place(c, centerY: y + h / 2, edgeX: edge, side: s, colorHex: colorFor(c, i))
-                y += h + vGap(d)
+                place(c, centerY: y + h / 2, edgeX: edge, side: s, colorHex: colorFor(c), branchId: branchFor(c))
+                y += h + MindLayout.vGap(d)
             }
         }
 
@@ -276,19 +359,21 @@ struct MindLayout {
         let rootFrame = CGRect(x: -rs.width / 2, y: -rs.height / 2, width: rs.width, height: rs.height)
         frames[root.id] = rootFrame
         side[root.id] = 0
-        color[root.id] = root.colorHex ?? "#5B5BD6"
+        anchor[root.id] = rootFrame.midY
+        if let c = root.colorHex { color[root.id] = c }
         let all = kids(root)
         let rightKids = all.filter { map.effectiveSide($0, among: all) == 1 }
         let leftKids = all.filter { map.effectiveSide($0, among: all) == -1 }
         let paletteIndex = Dictionary(uniqueKeysWithValues: all.enumerated().map { ($1.id, $0) })
-        let pick: (MindNode, Int) -> String = { c, _ in MindLayout.palette[(paletteIndex[c.id] ?? 0) % MindLayout.palette.count] }
-        layoutChildren(rightKids, parentFrame: rootFrame, side: 1, colorFor: pick, depth: 1)
-        layoutChildren(leftKids, parentFrame: rootFrame, side: -1, colorFor: pick, depth: 1)
+        let pick: (MindNode) -> String = { c in MindLayout.palette[(paletteIndex[c.id] ?? 0) % MindLayout.palette.count] }
+        layoutChildren(rightKids, parentFrame: rootFrame, parentAnchor: rootFrame.midY, side: 1, colorFor: pick, branchFor: { $0.id }, depth: 1)
+        layoutChildren(leftKids, parentFrame: rootFrame, parentAnchor: rootFrame.midY, side: -1, colorFor: pick, branchFor: { $0.id }, depth: 1)
 
         // normalise to positive coordinates
         let union = frames.values.reduce(rootFrame) { $0.union($1) }
         let dx = MindLayout.margin - union.minX, dy = MindLayout.margin - union.minY
         for (k, f) in frames { frames[k] = f.offsetBy(dx: dx, dy: dy) }
+        for (k, a) in anchor { anchor[k] = a + dy }
         size = CGSize(width: union.width + MindLayout.margin * 2, height: union.height + MindLayout.margin * 2)
     }
 }

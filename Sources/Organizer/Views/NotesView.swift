@@ -2,7 +2,7 @@ import SwiftUI
 
 struct NotesView: View {
     @EnvironmentObject var store: Store
-    @AppStorage("notes.selected") private var selectedId = ""
+    @SceneStorage("notes.selected") private var selectedId = ""
     @State private var search = ""
 
     private var notes: [Note] {
@@ -89,12 +89,9 @@ struct NoteRow: View {
 struct NoteEditor: View {
     @EnvironmentObject var store: Store
     @State private var note: Note
-    @State private var preview: Bool
 
-    /// Notes with content open rendered; empty/new notes open in edit mode.
     init(note: Note) {
         _note = State(initialValue: note)
-        _preview = State(initialValue: !note.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     var body: some View {
@@ -105,20 +102,11 @@ struct NoteEditor: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 26, weight: .bold))
                 HStack(spacing: 12) {
-                    TaskLinkPicker(taskId: $note.taskId).fixedSize()
+                    TaskLinkPicker(taskId: $note.taskId).frame(minWidth: 240, maxWidth: 380)
                     Toggle(isOn: $note.pinned) { Image(systemName: "pin") }
                         .toggleStyle(.button)
                         .help("Épingler")
                     Spacer()
-                    if !note.isAppleNote {
-                    Picker("", selection: $preview) {
-                        Text("Édition").tag(false)
-                        Text("Aperçu").tag(true)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                    }
                 }
                 FacetChipsEditor(labels: $note.labels)
                 HStack {
@@ -131,24 +119,17 @@ struct NoteEditor: View {
                     }
                 }
             }
-            .padding(.horizontal, 28).padding(.top, 22).padding(.bottom, 12)
+            .padding(.horizontal, 28).padding(.top, 22).padding(.bottom, 4)
 
-            Divider().padding(.horizontal, 28)
-
-            if preview || note.isAppleNote {
+            if note.isAppleNote {
+                Divider().padding(.horizontal, 28).padding(.top, 8)
                 ScrollView {
                     MarkdownPreview(text: note.body)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 28).padding(.vertical, 16)
-                        .contentShape(Rectangle())
-                        .onTapGesture(count: 2) { if !note.isAppleNote { preview = false } }
                 }
             } else {
-                TextEditor(text: $note.body)
-                    .font(.system(size: 14))
-                    .lineSpacing(4)
-                    .scrollContentBackground(.hidden)
-                    .padding(.horizontal, 23).padding(.vertical, 12)
+                RichNoteEditor(markdown: $note.body)
             }
         }
         .onChange(of: note) { old, new in
@@ -170,6 +151,7 @@ struct MarkdownPreview: View {
         case code(String)
         case table([[String]])
         case rule
+        case image(String)
         case paragraph(String)
     }
 
@@ -199,6 +181,8 @@ struct MarkdownPreview: View {
                     $0.trimmingCharacters(in: CharacterSet(charactersIn: "|")).components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
                 }
                 out.append(.table(cells))
+            } else if line.range(of: #"^(!\[[^\]]*\]\([^)\s]+\)\s*)+$"#, options: .regularExpression) != nil {
+                for m in line.matches(of: #/!\[[^\]]*\]\(([^)\s]+)\)/#) { out.append(.image(String(m.1))) }
             } else if line == "---" || line == "***" {
                 out.append(.rule)
             } else if line.hasPrefix("### ") { out.append(.heading(3, String(line.dropFirst(4))))
@@ -279,6 +263,8 @@ struct MarkdownPreview: View {
             .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.1)))
         case .rule:
             Divider().padding(.vertical, 4)
+        case .image(let src):
+            NoteImageView(src: src)
         case .paragraph(let t):
             inline(t).fixedSize(horizontal: false, vertical: true)
         }
@@ -286,7 +272,28 @@ struct MarkdownPreview: View {
 
     private func inline(_ s: String) -> Text {
         let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return Text((try? AttributedString(markdown: s, options: opts)) ?? AttributedString(s))
+        let clean = s.replacingOccurrences(of: "<u>", with: "").replacingOccurrences(of: "</u>", with: "")
+        return Text((try? AttributedString(markdown: clean, options: opts)) ?? AttributedString(clean))
+    }
+}
+
+/// Image of a note: local (`orgimg://`) or remote.
+struct NoteImageView: View {
+    let src: String
+
+    var body: some View {
+        Group {
+            if let url = URL(string: src), let file = NoteImages.file(for: url), let img = NSImage(contentsOf: file) {
+                Image(nsImage: img).resizable().scaledToFit()
+                    .frame(maxWidth: min(img.size.width, 640), alignment: .leading)
+            } else if let url = URL(string: src), url.scheme?.hasPrefix("http") == true {
+                AsyncImage(url: url) { $0.resizable().scaledToFit() } placeholder: { ProgressView().controlSize(.small) }
+                    .frame(maxWidth: 640, alignment: .leading)
+            } else {
+                Label("Image introuvable", systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 

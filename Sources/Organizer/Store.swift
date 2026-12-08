@@ -63,7 +63,9 @@ final class Store: ObservableObject {
             artifacts = try db.loadArtifacts()
             mails = try db.loadMails()
             clients = try db.loadJSON("clients", as: Client.self).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-            mindmaps = try db.loadJSON("mindmaps", as: MindMap.self).sorted { $0.updatedAt > $1.updatedAt }
+            mindmaps = try db.loadJSON("mindmaps", as: MindMap.self)
+                .map { m in var m = m; if let r = m.root, !r.title.isEmpty { m.title = r.title }; return m } // title = first line of the root
+                .sorted { $0.updatedAt > $1.updatedAt }
             invoices = try db.loadJSON("invoices", as: Invoice.self).sorted { ($0.issueDate, $0.number) > ($1.issueDate, $1.number) }
         } catch {
             report(error)

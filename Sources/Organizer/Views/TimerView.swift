@@ -150,8 +150,11 @@ struct TimerBar: View {
                 }
                 Spacer(minLength: 8)
                 if let running {
-                    LiveDuration(start: running.start,
-                                 font: .system(size: compact ? 20 : 30, weight: .semibold, design: .rounded))
+                    VStack(alignment: .trailing, spacing: 2) {
+                        LiveDuration(start: running.start,
+                                     font: .system(size: compact ? 20 : 30, weight: .semibold, design: .rounded))
+                        RunningStartButton(entry: running)
+                    }
                     CircleIconButton(systemImage: "stop.fill",
                                      colors: [Color(hex: "#FF5C5C"), Color(hex: "#E8336D")],
                                      size: compact ? 36 : 48) { store.stopTimer() }
@@ -200,6 +203,99 @@ struct TimerBar: View {
         r.projectId = projectId
         r.taskId = taskId
         store.upsertEntry(r)
+    }
+}
+
+/// "depuis 14:32" under the running timer: click to change when it started.
+struct RunningStartButton: View {
+    @EnvironmentObject var store: Store
+    let entry: TimeEntry
+    @State private var editing = false
+
+    var body: some View {
+        Button { editing = true } label: {
+            HStack(spacing: 3) {
+                Text(label)
+                Image(systemName: "pencil").font(.caption2)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Modifier l’heure de début")
+        .popover(isPresented: $editing, arrowEdge: .bottom) {
+            RunningStartEditor(entry: entry) { editing = false }
+        }
+    }
+
+    private var label: String {
+        Calendar.current.isDateInToday(entry.start)
+            ? "depuis \(Fmt.time(entry.start))"
+            : "depuis \(Fmt.dayHeader(entry.start).lowercased()) \(Fmt.time(entry.start))"
+    }
+}
+
+struct RunningStartEditor: View {
+    @EnvironmentObject var store: Store
+    let entry: TimeEntry
+    let done: () -> Void
+    @State private var start: Date
+
+    init(entry: TimeEntry, done: @escaping () -> Void) {
+        self.entry = entry
+        self.done = done
+        _start = State(initialValue: entry.start)
+    }
+
+    /// End of the previous entry: starting before it would overlap.
+    private var previousEnd: Date? {
+        store.entries.filter { $0.id != entry.id && $0.end != nil && $0.start < entry.start }
+            .compactMap(\.end).max()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Début du chrono").font(.headline)
+            DatePicker("Début", selection: $start, in: ...Date(), displayedComponents: [.date, .hourAndMinute])
+                .labelsHidden()
+                .datePickerStyle(.field)
+            HStack(spacing: 6) {
+                ForEach([5, 15, 30, 60], id: \.self) { m in
+                    Button(m == 60 ? "−1 h" : "−\(m) min") { start = start.addingTimeInterval(TimeInterval(-m * 60)) }
+                        .controlSize(.small)
+                }
+            }
+            if let prev = previousEnd {
+                Button {
+                    start = prev
+                } label: {
+                    Label("Reprendre à la fin de l’entrée précédente (\(Fmt.time(prev)))", systemImage: "arrow.uturn.backward")
+                }
+                .buttonStyle(.link)
+                .font(.caption)
+                if start < prev {
+                    Label("Chevauche l’entrée précédente", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange)
+                }
+            }
+            HStack {
+                Text("Durée : \(Fmt.hms(Date().timeIntervalSince(start)))")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer()
+                Button("Annuler", action: done).keyboardShortcut(.cancelAction)
+                Button("Appliquer") {
+                    if var r = store.runningEntry, r.id == entry.id {
+                        r.start = min(start, Date())
+                        store.upsertEntry(r)
+                    }
+                    done()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(14)
+        .frame(width: 330)
     }
 }
 

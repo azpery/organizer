@@ -59,6 +59,7 @@ Notes :
 - Notes Apple importées : `external_id` = id Apple Notes (lecture seule dans l'app). Les notes sensibles (identifiants, IBAN, codes) ne sont jamais importées.
 - Préparations de réunion : `external_id` = `gcal:<event>:<jour>`, générées 1 h avant si `autoPrep`.
 - Démarrer le chrono sur une tâche backlog/todo la passe en `in_progress`.
+- Cartes mentales : le `text` d'un nœud peut tenir sur plusieurs lignes : 1re ligne = idée, lignes suivantes = détails (police mono grise ; une ligne commençant par `→` est colorée). Pour une racine, le titre de la carte = 1re ligne.
 
 ## Règle pour Claude
 
@@ -84,4 +85,6 @@ pertinentes et `jira_key` si ça concerne un ticket. Les facettes pilotent tout 
 - `DiskCleaner.swift` + `Views/CleanerView.swift` : onglet Nettoyage (caches, builds de projets, gros fichiers, corbeille, désinstallation d'apps) ; caches supprimés définitivement, fichiers perso et apps → corbeille ; garde-fou `DiskScan.isRemovable` ; volontairement pas exposé dans l'API
 - `Profile` (Models.swift) : prénom + présentation de l'utilisateur injectés dans les prompts Ollama ; `Facets.waiting`, `Jira.projectKey`, `Jira.defaultProjectName` : tous lus dans les préférences, défauts neutres
 - `Demo.swift` : mode démo (`ORGANIZER_DEMO_DIR`) : données isolées, port 47899, aucune synchronisation, faux résultats de nettoyage, capture de la fenêtre (`ORGANIZER_SHOT`) ; `scripts/demo-data.py` + `scripts/screenshots.sh` régénèrent `docs/screenshots` — les captures du README ne doivent jamais venir des vraies données
+- `WindowTabs.swift` : onglets natifs macOS (⌘T, « + » de la barre d'onglets), ouvrir à côté / placer côte à côte (pavage moitié d'écran), détacher ; la navigation de chaque fenêtre est en `@SceneStorage` (section, note, carte, facture…), donc les onglets sont indépendants ; la barre latérale se replie sous 900 pt de large
+- `Views/RichNoteEditor.swift` : éditeur WYSIWYG des notes (WKWebView contenteditable + barre SwiftUI) ; conversion Markdown ↔ HTML en JS, la note reste stockée en Markdown ; images dans `note-images/`, référencées `orgimg://note/<fichier>` (servies par `NoteImageSchemeHandler`, affichées par `MarkdownPreview`)
 - `Views/` : Aujourd'hui, Chrono, Tableau (kanban), Backlog, Rapports, Projets, Réglages

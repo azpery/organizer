@@ -4,7 +4,7 @@ import AppKit
 struct CleanerView: View {
     @EnvironmentObject var store: Store
     @StateObject private var cleaner = DiskCleaner.shared
-    @AppStorage("cleanerTab") private var tab = "clean"
+    @SceneStorage("cleanerTab") private var tab = UserDefaults.standard.string(forKey: "cleanerTab") ?? "clean"
     @State private var confirmClean = false
 
     var body: some View {

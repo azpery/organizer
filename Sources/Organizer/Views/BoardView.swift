@@ -8,7 +8,7 @@ struct TaskEditTarget: Identifiable {
 
 struct BoardView: View {
     @EnvironmentObject var store: Store
-    @AppStorage("board.context") private var contextRaw = ""
+    @SceneStorage("board.context") private var contextRaw = ""
     @State private var projectFilter: String?
     @State private var search = ""
     @State private var editing: TaskEditTarget?
