@@ -14,6 +14,8 @@ final class Store: ObservableObject {
     @Published var clients: [Client] = []
     @Published var mindmaps: [MindMap] = []
     @Published var invoices: [Invoice] = []
+    /// Recorded meetings (transcript + summary), most recent first.
+    @Published var meetings: [Meeting] = []
 
     /// Global facet lens: when not empty, every view only shows what belongs to these facets.
     @Published var activeFacets: Set<String> = Set(UserDefaults.standard.stringArray(forKey: "activeFacets") ?? []) {
@@ -66,6 +68,7 @@ final class Store: ObservableObject {
             mindmaps = try db.loadJSON("mindmaps", as: MindMap.self)
                 .map { m in var m = m; if let r = m.root, !r.title.isEmpty { m.title = r.title }; return m } // title = first line of the root
                 .sorted { $0.updatedAt > $1.updatedAt }
+            meetings = try db.loadJSON("meetings", as: Meeting.self).sorted { $0.startedAt > $1.startedAt }
             invoices = try db.loadJSON("invoices", as: Invoice.self).sorted { ($0.issueDate, $0.number) > ($1.issueDate, $1.number) }
         } catch {
             report(error)
@@ -137,6 +140,7 @@ final class Store: ObservableObject {
         for var p in projects where p.labels.contains(name) { p.labels.removeAll { $0 == name }; upsertProject(p) }
         for var n in notes where n.labels.contains(name) { n.labels.removeAll { $0 == name }; upsertNote(n, touch: false) }
         for var a in artifacts where a.labels.contains(name) { a.labels.removeAll { $0 == name }; upsertArtifact(a) }
+        for var m in meetings where m.labels.contains(name) { m.labels.removeAll { $0 == name }; upsertMeeting(m) }
     }
 
     // MARK: - Facet lens
@@ -209,6 +213,7 @@ final class Store: ObservableObject {
         for p in projects { for l in p.labels { counts[l, default: 0] += 1 } }
         for n in notes { for l in n.labels { counts[l, default: 0] += 1 } }
         for a in artifacts { for l in a.labels { counts[l, default: 0] += 1 } }
+        for m in meetings { for l in m.labels { counts[l, default: 0] += 1 } }
         let declared = facetNames.map { ($0, counts[$0] ?? 0) }
         let others = counts.filter { !facetNames.contains($0.key) }
         return declared + others.map { ($0.key, $0.value) }
@@ -232,6 +237,7 @@ final class Store: ObservableObject {
         for var p in projects where p.labels.contains(old) { p.labels = swap(p.labels); upsertProject(p) }
         for var n in notes where n.labels.contains(old) { n.labels = swap(n.labels); upsertNote(n, touch: false) }
         for var a in artifacts where a.labels.contains(old) { a.labels = swap(a.labels); upsertArtifact(a) }
+        for var m in meetings where m.labels.contains(old) { m.labels = swap(m.labels); upsertMeeting(m) }
         if let i = facetNames.firstIndex(of: old) {
             if facetNames.contains(new) { facetNames.remove(at: i) } else { facetNames[i] = new }
         }
@@ -372,6 +378,37 @@ final class Store: ObservableObject {
     func deleteEntry(_ id: String) {
         do { try db.delete(table: "time_entries", id: id) } catch { report(error) }
         entries.removeAll { $0.id == id }
+    }
+
+    /// Sets by hand the total time spent on a task.
+    /// More time: one "Ajustement manuel" entry ending now. Less time: taken from the most recent entries
+    /// (shortened, or removed when used up); the running timer and invoiced entries are never touched.
+    /// Returns a message when the target could not be reached.
+    @discardableResult
+    func setTrackedTime(task id: String, to target: TimeInterval) -> String? {
+        guard let t = task(id), target >= 0 else { return nil }
+        let diff = (target - trackedTime(task: id)).rounded()
+        if diff >= 30 {
+            let end = Date()
+            upsertEntry(TimeEntry(description: "Ajustement manuel", projectId: t.projectId, taskId: id,
+                                  start: end.addingTimeInterval(-diff), end: end))
+            return nil
+        }
+        guard diff <= -30 else { return nil }
+        var left = -diff
+        for e in entries where e.taskId == id && !e.isRunning && e.invoiceId == nil {
+            guard left > 0 else { break }
+            if e.duration <= left + 1 {
+                left -= e.duration
+                deleteEntry(e.id)
+            } else {
+                var shorter = e
+                shorter.end = e.end?.addingTimeInterval(-left)
+                upsertEntry(shorter)
+                left = 0
+            }
+        }
+        return left >= 30 ? "Il reste \(Fmt.short(left)) en trop : le temps déjà facturé et le chrono en cours ne sont pas modifiés." : nil
     }
 
     @discardableResult

@@ -20,7 +20,22 @@ if [ ! -f build/AppIcon.icns ]; then
   iconutil -c icns "$ICONSET" -o build/AppIcon.icns
 fi
 cp build/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
-codesign --force --deep --sign - "$APP" >/dev/null
+# Signature : avec une identité stable (certificat de développement du trousseau), macOS garde les autorisations
+# (micro, enregistrement de l'écran et de l'audio, agenda…) d'un build à l'autre. Une signature ad hoc change à
+# chaque build et les fait redemander. L'identité choisie est mémorisée dans build/.sign-identity (non suivi par git) ;
+# ORGANIZER_SIGN_IDENTITY permet d'en imposer une, « - » force la signature ad hoc.
+IDENTITY="${ORGANIZER_SIGN_IDENTITY:-}"
+if [ -z "$IDENTITY" ] && [ -f build/.sign-identity ]; then IDENTITY="$(cat build/.sign-identity)"; fi
+if [ -z "$IDENTITY" ]; then
+  IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk '/^ *1\)/ {print $2}')"
+fi
+if [ -n "$IDENTITY" ] && [ "$IDENTITY" != "-" ] && codesign --force --deep --sign "$IDENTITY" "$APP" >/dev/null 2>&1; then
+  echo "$IDENTITY" > build/.sign-identity
+  echo "✓ signé avec l'identité du trousseau (autorisations conservées entre les builds)"
+else
+  codesign --force --deep --sign - "$APP" >/dev/null
+  echo "⚠ signature ad hoc : macOS redemandera les autorisations après chaque build"
+fi
 echo "✓ $APP"
 
 if [ "${1:-}" = "--install" ]; then

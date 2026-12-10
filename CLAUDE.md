@@ -1,8 +1,9 @@
 # Organizer — app macOS de tâches + suivi du temps
 
-App SwiftUI native (macOS 14+), Swift Package sans projet Xcode. Données locales en SQLite.
+App SwiftUI native (macOS 14+), Swift Package sans projet Xcode (une dépendance : FluidAudio, trait `Diarizer`, pour reconnaître les voix). Données locales en SQLite.
 
 - Build + bundle : `./scripts/build-app.sh` → `build/Organizer.app` (`--install` copie dans /Applications)
+- Signature : `build-app.sh` signe avec la première identité de signature du trousseau (mémorisée dans `build/.sign-identity`), sinon ad hoc. Une identité stable évite que macOS redemande micro / enregistrement de l'écran à chaque build
 - Dev : `swift build`
 - Données : `~/Library/Application Support/Organizer/organizer.sqlite`
 - Préférences (clés Clockify/Jira, port, token, profil) : `defaults read local.organizer.app`
@@ -26,16 +27,16 @@ curl -s -H "Authorization: Bearer $T" http://127.0.0.1:47821/api/tasks?status=to
 | `GET /api/tasks?status=&context=&project=&label=&q=` | lister (status : backlog, todo, in_progress, almost_done (Presque terminé ↔ Jira « Revue en cours »), done ; plusieurs séparés par `,`) |
 | `POST /api/tasks` | créer `{title, project?, labels?, status?, context?, priority?, jira_key?, due_date?, estimate_minutes?, notes?}` |
 | `POST /api/tasks/batch` | `{tasks: [...]}` |
-| `PATCH /api/tasks/{id}` | modifier (mêmes champs) |
+| `PATCH /api/tasks/{id}` | modifier (mêmes champs) ; `tracked_minutes` fixe le temps passé total (ajoute une entrée « Ajustement manuel », ou retire du temps aux entrées les plus récentes) |
 | `POST /api/tasks/{id}/move` | `{status}` |
 | `POST /api/tasks/{id}/jira` | créer le ticket Jira correspondant et le relier |
 | `GET /api/tasks/{id}/context` | fiche complète (description Jira en Markdown, commentaires, liens, notes, artifacts, temps) |
-| `POST /api/ui/open/{id\|CLÉ-n}` | ouvrir la fiche d'une tâche dans l'app |
+| `POST /api/ui/open/{id\|CLÉ-n}` | ouvrir la fiche d'une tâche dans l'app ; avec l'id d'une ressource, l'ouvre (page HTML locale → lecteur web intégré) |
 | `GET /api/labels`, `POST /api/labels {name}`, `DELETE /api/labels/{name}` | facettes |
 | `POST /api/import/jira {jql?}` | import des tickets du projet Jira configuré (défaut : tout le projet) |
 | `POST /api/gitlab/refresh` | rafraîchir les MR GitLab liées (visibles dans `GET /api/tasks/{id}` → `merge_requests`) |
 | `GET/POST/PATCH/DELETE /api/notes` | notes Markdown `{title, body, append?, labels, task_id?\|jira_key?, pinned?}` |
-| `GET/POST/PATCH/DELETE /api/artifacts` | artifacts / liens `{title, url, kind, summary, labels, task_id?\|jira_key?}` (POST sur une URL existante = mise à jour) |
+| `GET/POST/PATCH/DELETE /api/artifacts` | artifacts / liens `{title, url, kind, summary, labels, task_id?\|jira_key?}` (POST sur une URL existante = mise à jour ; `url` accepte aussi `file://…` ou un chemin local, `kind` passe alors à `file`) |
 | `GET /api/overview?label=` | tout ce qui appartient à une facette (projets, tâches, notes, artifacts) |
 | `GET /api/today`, `POST /api/today/plan` | suggestions du jour, plan généré par Ollama (tient compte de l'agenda) |
 | `GET /api/calendar?date=` | événements Google Agenda + créneaux libres |
@@ -45,6 +46,7 @@ curl -s -H "Authorization: Bearer $T" http://127.0.0.1:47821/api/tasks?status=to
 | `GET/POST /api/clients`, `PATCH /api/clients/{id}` | clients facturés (adresse, TVA, taux, devise, régime TVA, projets rattachés) |
 | `POST /api/invoices/generate {client, from, to, grouping?}` | brouillon de facture depuis le temps non facturé |
 | `GET /api/invoices`, `PATCH/DELETE /api/invoices/{id}`, `POST /api/invoices/{id}/pdf` | factures, statut, export PDF (Documents/Factures) |
+| `GET /api/meetings?label=&q=` · `GET /api/meetings/{id}` · `POST /api/meetings/start {title?, labels?, language?}` · `POST /api/meetings/stop` · `POST /api/meetings/{id}/summarize` · `POST /api/meetings/{id}/tasks {index?}` (actions → tâches) · `PATCH/DELETE /api/meetings/{id}` | réunions enregistrées : résumé, `segments` (qui parle, quand, texte brut + `clean`), `transcript` |
 | `GET/POST/PATCH/DELETE /api/time-entries` | entrées de temps (`start`, `end` ou `duration_minutes`, `task_id`, `project`) |
 | `POST /api/timer/start` / `stop`, `GET /api/timer` | chrono |
 | `GET /api/reports/summary?from=YYYY-MM-DD&to=YYYY-MM-DD` | temps par projet / tâche / jour |
@@ -86,5 +88,7 @@ pertinentes et `jira_key` si ça concerne un ticket. Les facettes pilotent tout 
 - `Profile` (Models.swift) : prénom + présentation de l'utilisateur injectés dans les prompts Ollama ; `Facets.waiting`, `Jira.projectKey`, `Jira.defaultProjectName` : tous lus dans les préférences, défauts neutres
 - `Demo.swift` : mode démo (`ORGANIZER_DEMO_DIR`) : données isolées, port 47899, aucune synchronisation, faux résultats de nettoyage, capture de la fenêtre (`ORGANIZER_SHOT`) ; `scripts/demo-data.py` + `scripts/screenshots.sh` régénèrent `docs/screenshots` — les captures du README ne doivent jamais venir des vraies données
 - `WindowTabs.swift` : onglets natifs macOS (⌘T, « + » de la barre d'onglets), ouvrir à côté / placer côte à côte (pavage moitié d'écran), détacher ; la navigation de chaque fenêtre est en `@SceneStorage` (section, note, carte, facture…), donc les onglets sont indépendants ; la barre latérale se replie sous 900 pt de large
+- `MeetingRecorder.swift` + `Meetings.swift` + `Views/MeetingsView.swift` : onglet Réunions. Deux pistes WAV 16 kHz dans `recordings/` (micro via AVAudioEngine = « moi », son de l'ordinateur via ScreenCaptureKit = les interlocuteurs) ; transcription sur l'appareil (`SpeechTranscriber`, macOS 26+, modèle de langue téléchargé une fois) ; les voix de la piste ordinateur sont distinguées par `SpeakerDiarizer` (FluidAudio, modèles CoreML téléchargés au premier usage) → locuteurs `me`, `others-1`, `others-2`… renommables ; `Fillers.clean` retire les tics de langage à l'affichage (le texte brut reste stocké) ; `Vocabulary` (réglage `meeting.vocabulary`, bouton « Corriger des mots ») corrige à la lecture les mots mal transcrits et donne les bonnes orthographes au modèle de transcription (`contextualStrings`) et au résumé ; résumé par Ollama (modèle propre possible : `meeting.summaryModel`) ; les puces « Actions » du résumé se transforment en tâches (`createTask(fromAction:)`), les « Points ouverts » sont regroupés dans une note unique « Points ouverts des réunions » (`syncOpenPoints`) ; une note « Réunion · … » est créée à la fin. Table `meetings` (JSON)
+- `Views/ResourceViewer.swift` : lecteur web intégré (fenêtre `resource`) pour les ressources HTML locales
 - `Views/RichNoteEditor.swift` : éditeur WYSIWYG des notes (WKWebView contenteditable + barre SwiftUI) ; conversion Markdown ↔ HTML en JS, la note reste stockée en Markdown ; images dans `note-images/`, référencées `orgimg://note/<fichier>` (servies par `NoteImageSchemeHandler`, affichées par `MarkdownPreview`)
 - `Views/` : Aujourd'hui, Chrono, Tableau (kanban), Backlog, Rapports, Projets, Réglages

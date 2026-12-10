@@ -72,6 +72,7 @@ struct SettingsView: View {
     @AppStorage("ollamaURL") private var ollamaURL = ""
     @AppStorage("ollamaModel") private var ollamaModel = "qwen3:8b"
     @State private var ollamaModels: [String] = []
+    @AppStorage("meeting.summaryModel") private var summaryModel = ""
     @AppStorage("ollamaContext") private var ollamaContext = 8192
     @AppStorage("ollamaKeepAlive") private var ollamaKeepAlive = "1m"
     @State private var ollamaMessage: String?
@@ -339,6 +340,11 @@ struct SettingsView: View {
                         ForEach(Array(Set(ollamaModels + [ollamaModel])).sorted(), id: \.self) { Text($0).tag($0) }
                     }
                     Button("Actualiser") { loadOllama() }
+                }
+                Picker("Modèle des résumés de réunion", selection: $summaryModel) {
+                    Text("Le même (\(ollamaModel))").tag("")
+                    Divider()
+                    ForEach(Array(Set(ollamaModels + (summaryModel.isEmpty ? [] : [summaryModel]))).sorted(), id: \.self) { Text($0).tag($0) }
                 }
                 HStack {
                     OllamaToggle()

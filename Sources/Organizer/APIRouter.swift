@@ -27,7 +27,7 @@ final class APIRouter {
         "POST   /api/tasks                   {title, notes?, project_id?|project?, status?, context?, priority?, labels?, jira_key?, url?, due_date?, estimate_minutes?}",
         "POST   /api/tasks/batch             {tasks: [...]}",
         "POST   /api/tasks/{id}/jira         crée le ticket Jira et le relie",
-        "POST   /api/ui/open/{id|CLÉ-n}      ouvrir la fiche d'une tâche dans l'app",
+        "POST   /api/ui/open/{id|CLÉ-n}      ouvrir la fiche d'une tâche dans l'app (ou une ressource par son id : page HTML locale → lecteur intégré)",
         "GET    /api/tasks/{id}/context      fiche complète : description Jira (Markdown), commentaires, notes, artifacts, MR, temps",
         "GET    /api/tasks/{id}",
         "PATCH  /api/tasks/{id}              (+ sync_jira: false pour ne pas répercuter dans Jira)",
@@ -37,7 +37,7 @@ final class APIRouter {
         "POST   /api/notes                   {title, body?, labels?, task_id?|jira_key?, pinned?}",
         "GET/PATCH/DELETE /api/notes/{id}",
         "GET    /api/artifacts?label=&kind=&q=&task_id=",
-        "POST   /api/artifacts               {title, url, kind? (artifact|document|design|code|link|file), summary?, labels?, task_id?|jira_key?}",
+        "POST   /api/artifacts               {title, url (https://…, file://… ou chemin local), kind? (artifact|document|design|code|link|file), summary?, labels?, task_id?|jira_key?}",
         "GET/PATCH/DELETE /api/artifacts/{id}",
         "GET    /api/overview?label=         tout ce qui appartient à une facette",
         "POST   /api/assistant/ask           {message} poser une question à l'assistant Ollama (réponse complète)",
@@ -47,6 +47,13 @@ final class APIRouter {
         "PATCH  /api/mindmaps/{id}           title, labels, children (remplace l'arbre)",
         "POST   /api/mindmaps/{id}/nodes     ajouter {parent_id?, text | children}",
         "DELETE /api/mindmaps/{id}           supprimer",
+        "GET    /api/meetings?label=&q=      réunions enregistrées (sans la transcription)",
+        "GET    /api/meetings/{id}           réunion complète : résumé, segments {speaker, start, end, text, clean}, transcript",
+        "POST   /api/meetings/start          {title?, labels?, language?, task_id?|jira_key?} démarrer l'enregistrement (micro + son de l'ordinateur)",
+        "POST   /api/meetings/stop           arrêter, puis transcrire et résumer en arrière-plan",
+        "POST   /api/meetings/{id}/summarize régénérer le résumé (Ollama)   ·   POST /api/meetings/{id}/transcribe  retranscrire l'audio",
+        "POST   /api/meetings/{id}/tasks     {index?} transformer les actions du résumé en tâches (toutes, ou celle d'index donné)",
+        "PATCH  /api/meetings/{id}           {title?, labels?, speakers?{me|others: nom}, task_id?}   ·   DELETE /api/meetings/{id}",
         "GET    /api/today                   suggestions du jour (+ plan IA s'il existe)",
         "GET    /api/calendar?date=YYYY-MM-DD événements Google Agenda + créneaux libres",
         "POST   /api/calendar/prepare        {title?|index?} préparer une réunion du jour (Ollama)",
@@ -132,7 +139,16 @@ final class APIRouter {
             case ("PATCH", "tasks", let id?, nil):
                 guard var t = store.task(id) else { throw APIError(404, "Tâche introuvable") }
                 try apply(body, to: &t, isNew: false)
-                return .json(encode(store.upsertTask(t, syncToJira: body["sync_jira"] as? Bool ?? true)))
+                let saved = store.upsertTask(t, syncToJira: body["sync_jira"] as? Bool ?? true)
+                if let minutes = (body["tracked_minutes"] as? NSNumber)?.doubleValue {
+                    guard minutes >= 0 else { throw APIError(400, "tracked_minutes doit être positif") }
+                    if let message = store.setTrackedTime(task: id, to: minutes * 60) {
+                        var out = encode(saved)
+                        out["warning"] = message
+                        return .json(out)
+                    }
+                }
+                return .json(encode(saved))
             case ("POST", "tasks", let id?, "move"):
                 guard store.task(id) != nil else { throw APIError(404, "Tâche introuvable") }
                 guard let s = body["status"] as? String, let status = TaskStatus.parse(s) else {
@@ -140,6 +156,11 @@ final class APIRouter {
                 }
                 return .json(encode(store.moveTask(id, to: status)!))
             case ("POST", "ui", "open", let ref?):
+                if let a = store.artifact(ref) {
+                    NSApp.activate(ignoringOtherApps: true)
+                    a.open()
+                    return .json(["opened": a.id, "viewer": a.opensInViewer])
+                }
                 guard let t = store.task(ref) ?? store.tasks.first(where: { $0.jiraKey?.caseInsensitiveCompare(ref) == .orderedSame }) else {
                     throw APIError(404, "Tâche introuvable")
                 }
@@ -221,27 +242,78 @@ final class APIRouter {
                 if let k = req.query["kind"] { list = list.filter { $0.kind.rawValue == k } }
                 return .json(list.map(encode))
             case ("POST", "artifacts", nil, nil):
-                guard let title = body["title"] as? String, !title.isEmpty, let url = body["url"] as? String, !url.isEmpty else {
+                guard let title = body["title"] as? String, !title.isEmpty, let rawURL = body["url"] as? String, !rawURL.isEmpty else {
                     throw APIError(400, "title et url requis")
                 }
+                let url = ArtifactItem.normalize(rawURL)
                 if let existing = store.artifacts.first(where: { $0.url == url }) {
                     var a = existing
                     try apply(body, to: &a)
                     return .json(encode(store.upsertArtifact(a)))
                 }
-                var a = ArtifactItem(title: title, url: url)
+                var a = ArtifactItem(title: title, url: url, kind: url.hasPrefix("file:") ? .file : .artifact)
                 try apply(body, to: &a)
                 return .json(encode(store.upsertArtifact(a)), status: 201)
             case ("GET", "artifacts", let id?, nil):
-                guard let a = store.artifact(id) else { throw APIError(404, "Artifact introuvable") }
+                guard let a = store.artifact(id) else { throw APIError(404, "Ressource introuvable") }
                 return .json(encode(a))
             case ("PATCH", "artifacts", let id?, nil):
-                guard var a = store.artifact(id) else { throw APIError(404, "Artifact introuvable") }
+                guard var a = store.artifact(id) else { throw APIError(404, "Ressource introuvable") }
                 try apply(body, to: &a)
                 return .json(encode(store.upsertArtifact(a)))
             case ("DELETE", "artifacts", let id?, nil):
-                guard store.artifact(id) != nil else { throw APIError(404, "Artifact introuvable") }
+                guard store.artifact(id) != nil else { throw APIError(404, "Ressource introuvable") }
                 store.deleteArtifact(id)
+                return .json(["deleted": id])
+
+            // Meetings
+            case ("GET", "meetings", nil, nil):
+                let list = filterByCommon(store.meetings, req.query, labels: \.labels, taskId: \.taskId,
+                                          text: { $0.title + " " + $0.summary + " " + $0.segments.map(\.text).joined(separator: " ") })
+                return .json(list.map { encode($0, full: false) })
+            case ("POST", "meetings", "start", nil):
+                let labels = (body["labels"] as? [String]).map(canonicalLabels)
+                let m = try await MeetingCenter.shared.start(title: body["title"] as? String, labels: labels,
+                                                             taskId: try resolveTask(body) ?? nil, language: body["language"] as? String,
+                                                             microphone: body["microphone"] as? String)
+                return .json(encode(m, full: false), status: 201)
+            case ("POST", "meetings", "stop", nil):
+                guard let m = await MeetingCenter.shared.stop() else { throw APIError(409, "Aucun enregistrement en cours") }
+                return .json(encode(m, full: false))
+            case ("GET", "meetings", let id?, nil):
+                guard let m = store.meeting(id) else { throw APIError(404, "Réunion introuvable") }
+                return .json(encode(m, full: true))
+            case ("POST", "meetings", let id?, "summarize"):
+                guard store.meeting(id) != nil else { throw APIError(404, "Réunion introuvable") }
+                await MeetingCenter.shared.summarize(id)
+                return .json(encode(store.meeting(id)!, full: true))
+            case ("POST", "meetings", let id?, "tasks"):
+                guard let m = store.meeting(id) else { throw APIError(404, "Réunion introuvable") }
+                var wanted = m.actions
+                if let i = body["index"] as? Int {
+                    guard wanted.indices.contains(i) else { throw APIError(400, "index hors limites (\(wanted.count) action(s))") }
+                    wanted = [wanted[i]]
+                }
+                let created = wanted.compactMap { store.createTask(fromAction: $0, meeting: id) }
+                return .json(created.map(encode), status: 201)
+            case ("POST", "meetings", let id?, "transcribe"):
+                guard let m = store.meeting(id) else { throw APIError(404, "Réunion introuvable") }
+                guard !store.audioFiles(of: m).isEmpty else { throw APIError(409, "L'audio de cette réunion a été supprimé") }
+                Task { await MeetingCenter.shared.process(id) }
+                return .json(["transcribing": id], status: 202)
+            case ("PATCH", "meetings", let id?, nil):
+                guard var m = store.meeting(id) else { throw APIError(404, "Réunion introuvable") }
+                if let v = body["title"] as? String, !v.isEmpty { m.title = v; m.autoTitle = false }
+                if let v = body["labels"] as? [String] { m.labels = canonicalLabels(v) }
+                if let v = body["speakers"] as? [String: String] { m.speakers.merge(v) { _, new in new } }
+                if let tid = try resolveTask(body) { m.taskId = tid }
+                let saved = store.upsertMeeting(m)
+                if saved.noteId != nil { store.saveMeetingNote(id) }
+                return .json(encode(saved, full: true))
+            case ("DELETE", "meetings", let id?, nil):
+                guard store.meeting(id) != nil else { throw APIError(404, "Réunion introuvable") }
+                guard id != MeetingCenter.shared.recordingId else { throw APIError(409, "Enregistrement en cours : arrête-le d'abord") }
+                store.deleteMeeting(id)
                 return .json(["deleted": id])
 
             case ("GET", "mindmaps", nil, nil):
@@ -617,7 +689,7 @@ final class APIRouter {
 
     private func apply(_ b: [String: Any], to a: inout ArtifactItem) throws {
         if let v = b["title"] as? String, !v.isEmpty { a.title = v }
-        if let v = b["url"] as? String, !v.isEmpty { a.url = v }
+        if let v = b["url"] as? String, !v.isEmpty { a.url = ArtifactItem.normalize(v) }
         if let v = b["kind"] as? String {
             guard let k = ArtifactKind(rawValue: v.lowercased()) else { throw APIError(400, "kind inconnu : \(v)") }
             a.kind = k
@@ -691,6 +763,30 @@ final class APIRouter {
         ["id": x.id, "title": x.title, "body": x.body, "labels": x.labels, "task_id": n(x.taskId),
          "task": n(store.task(x.taskId)?.title), "jira_key": n(store.task(x.taskId)?.jiraKey), "pinned": x.pinned,
          "created_at": Fmt.iso(x.createdAt), "updated_at": Fmt.iso(x.updatedAt), "external_id": n(x.externalId)]
+    }
+
+    private func encode(_ m: Meeting, full: Bool) -> [String: Any] {
+        var out: [String: Any] = [
+            "id": m.id, "title": m.title, "started_at": Fmt.iso(m.startedAt), "duration_minutes": (m.duration / 60 * 10).rounded() / 10,
+            "status": m.id == MeetingCenter.shared.recordingId ? "recording" : m.status.rawValue,
+            "stage": MeetingCenter.shared.stage[m.id] as Any? ?? NSNull(),
+            "labels": m.labels, "task_id": m.taskId as Any? ?? NSNull(), "note_id": m.noteId as Any? ?? NSNull(),
+            "language": m.language, "error": m.error as Any? ?? NSNull(), "warning": m.warning as Any? ?? NSNull(),
+            "speakers": Dictionary(uniqueKeysWithValues: m.speakerKeys.map { ($0, m.name(of: $0)) }),
+            "has_summary": !m.summary.isEmpty, "has_audio": !store.audioFiles(of: m).isEmpty,
+        ]
+        if full {
+            out["summary"] = m.summary
+            out["actions"] = m.actions.map { ["text": $0, "task_id": store.task(forAction: $0, of: m)?.id as Any? ?? NSNull()] as [String: Any] }
+            out["open_points"] = m.openPoints
+            out["open_points_note_id"] = (m.openPointsHeading != nil ? store.openPointsNote?.id : nil) as Any? ?? NSNull()
+            out["segments"] = m.segments.map { s in
+                ["speaker": m.name(of: s.speaker), "start": (s.start * 10).rounded() / 10, "end": (s.end * 10).rounded() / 10,
+                 "text": s.text, "clean": Meeting.shown(s.text, clean: true)] as [String: Any]
+            }
+            out["transcript"] = m.transcript(clean: true, timestamps: true)
+        }
+        return out
     }
 
     private func encode(_ a: ArtifactItem) -> [String: Any] {

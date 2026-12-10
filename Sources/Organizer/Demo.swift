@@ -38,7 +38,7 @@ enum Demo {
     /// Renders the app's own main window (title bar included) to a PNG.
     @MainActor
     private static func capture(to url: URL) {
-        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeMain }),
+        guard let window = NSApp.orderedWindows.first(where: { $0.isVisible && $0.canBecomeMain }),
               let view = window.contentView?.superview,
               let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)

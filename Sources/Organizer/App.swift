@@ -22,6 +22,15 @@ struct OrganizerApp: App {
             }
         }
         .defaultSize(width: 1180, height: 820)
+
+        WindowGroup("Ressource", id: "resource", for: String.self) { $artifactId in
+            if let artifactId {
+                ResourceViewerView(artifactId: artifactId)
+                    .environmentObject(store)
+                    .frame(minWidth: 480, minHeight: 360)
+            }
+        }
+        .defaultSize(width: 1180, height: 820)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Nouvel onglet") { WindowTabs.open(as: .tab) }
@@ -57,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Store.shared.startAPI()
             StatusItemController.shared = StatusItemController(store: Store.shared)
             Demo.start()
+            MeetingCenter.shared.recoverInterrupted()
             guard !Demo.active else { return }
             Store.shared.startGitLabPolling()
             Store.shared.startCalendarPolling()

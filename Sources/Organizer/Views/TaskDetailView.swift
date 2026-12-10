@@ -8,6 +8,10 @@ struct TaskDetailView: View {
     @State private var jiraError: String?
     @State private var loadingJira = false
     @State private var editing: TaskEditTarget?
+    @State private var editingResource: ArtifactEditTarget?
+    @State private var editingTime = false
+    @State private var timeText = ""
+    @State private var timeMessage: String?
     @AppStorage("taskDetail.jiraExpanded") private var jiraExpanded = true
 
     var body: some View {
@@ -32,6 +36,7 @@ struct TaskDetailView: View {
             .navigationTitle(task.jiraKey.map { "\($0) · \(task.title)" } ?? task.title)
             .task(id: task.jiraKey) { await loadJira(task) }
             .sheet(item: $editing) { t in TaskEditor(task: t.task, isNew: false).environmentObject(store) }
+            .sheet(item: $editingResource) { t in ArtifactEditor(item: t.item, isNew: t.isNew).environmentObject(store) }
         } else {
             EmptyState(icon: "questionmark.square.dashed", title: "Tâche introuvable")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -112,8 +117,8 @@ struct TaskDetailView: View {
         }
 
         // Links: Jira, GitLab, artifacts
-        if task.jiraKey != nil || !mrs.isEmpty || !artifacts.isEmpty || task.url != nil {
-            section("Liens", icon: "link") {
+        do {
+            section("Liens et ressources", icon: "link") {
                 VStack(alignment: .leading, spacing: 8) {
                     if let key = task.jiraKey {
                         LinkRow(icon: "ticket", color: .blue, title: "Jira · \(key)",
@@ -127,10 +132,32 @@ struct TaskDetailView: View {
                             .font(.caption).foregroundStyle(.tertiary)
                     }
                     ForEach(artifacts) { a in
-                        LinkRow(icon: a.kind.icon, color: a.kind.color, title: a.title, subtitle: a.kind.label) {
-                            if let u = URL(string: a.url) { NSWorkspace.shared.open(u) }
-                        }
+                        LinkRow(icon: a.kind.icon, color: a.kind.color, title: a.title,
+                                subtitle: "\(a.kind.label) · \(a.location)") { a.open() }
+                            .contextMenu {
+                                if a.opensInViewer {
+                                    Button("Ouvrir dans le navigateur") { a.openExternally() }
+                                } else if a.canOpenInViewer {
+                                    Button("Ouvrir dans le lecteur intégré") { a.openInViewer() }
+                                }
+                                if a.isLocalFile { Button("Afficher dans le Finder") { a.revealInFinder() } }
+                                Button("Modifier…") { editingResource = ArtifactEditTarget(item: a, isNew: false) }
+                                Button("Détacher de la tâche") { var d = a; d.taskId = nil; store.upsertArtifact(d) }
+                                Divider()
+                                Button("Supprimer", role: .destructive) { store.deleteArtifact(a.id) }
+                            }
                     }
+                    Menu {
+                        Button { editingResource = .new(labels: task.labels, taskId: task.id) } label: { Label("Lien…", systemImage: "link") }
+                        Button {
+                            let urls = ResourcePicker.chooseFiles()
+                            if !urls.isEmpty { editingResource = store.addResources(urls, labels: task.labels, taskId: task.id) }
+                        } label: { Label("Fichier ou dossier…", systemImage: "doc") }
+                    } label: {
+                        Label("Ajouter une ressource", systemImage: "plus")
+                    }
+                    .menuStyle(.borderlessButton).fixedSize()
+                    .foregroundStyle(.secondary)
                 }
             }
         }
@@ -307,7 +334,23 @@ struct TaskDetailView: View {
                     detail("Contexte", task.context.label)
                     if let p = store.project(task.projectId) { detail("Projet", p.name) }
                     Divider()
-                    detail("Temps passé", Fmt.short(tracked))
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("Temps passé").font(.callout).foregroundStyle(.secondary).frame(width: 110, alignment: .leading)
+                        Button {
+                            timeText = Fmt.short(tracked)
+                            timeMessage = nil
+                            editingTime = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(Fmt.short(tracked)).font(.callout)
+                                Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .help("Modifier le temps passé à la main")
+                        .popover(isPresented: $editingTime, arrowEdge: .leading) { timeEditor(task, tracked: tracked) }
+                        Spacer(minLength: 0)
+                    }
                     if let est = task.estimateMinutes, est > 0 {
                         detail("Estimation", Fmt.short(Double(est * 60)))
                         ProgressView(value: min(tracked / Double(est * 60), 1)).tint(tracked > Double(est * 60) ? .red : .accentColor)
@@ -334,6 +377,48 @@ struct TaskDetailView: View {
             }
             .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    /// Types the total time spent; the difference becomes a manual entry (or is taken from the latest entries).
+    private func timeEditor(_ task: TaskItem, tracked: TimeInterval) -> some View {
+        let target = Fmt.parseDuration(timeText)
+        let diff = target.map { $0 - tracked } ?? 0
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("Temps passé sur la tâche").font(.headline)
+            TextField("ex. 1h30, 45 min, 2:15", text: $timeText)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 240)
+                .onSubmit { applyTime(task, target) }
+            Group {
+                if target == nil {
+                    Text("Durée non reconnue. Exemples : 1h30, 45 min, 2:15, 1,5 h.").foregroundStyle(.orange)
+                } else if diff >= 30 {
+                    Text("Ajoute une entrée « Ajustement manuel » de \(Fmt.short(diff)), qui se termine maintenant.")
+                } else if diff <= -30 {
+                    Text("Retire \(Fmt.short(-diff)) des entrées les plus récentes (raccourcies, ou supprimées si elles sont épuisées).")
+                } else {
+                    Text("Aucun changement.")
+                }
+            }
+            .font(.caption).foregroundStyle(.secondary).frame(width: 240, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            if let timeMessage {
+                Text(timeMessage).font(.caption).foregroundStyle(.orange).frame(width: 240, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("Annuler") { editingTime = false }.keyboardShortcut(.cancelAction)
+                Button("Valider") { applyTime(task, target) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(target == nil || abs(diff) < 30)
+            }
+        }
+        .padding(16)
+    }
+
+    private func applyTime(_ task: TaskItem, _ target: TimeInterval?) {
+        guard let target else { return }
+        timeMessage = store.setTrackedTime(task: task.id, to: target)
+        if timeMessage == nil { editingTime = false } else { timeText = Fmt.short(store.trackedTime(task: task.id)) }
     }
 
     private func detail(_ label: String, _ value: String, color: Color? = nil) -> some View {

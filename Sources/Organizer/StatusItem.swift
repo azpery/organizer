@@ -80,6 +80,7 @@ final class StatusItemController: NSObject {
 enum WindowOpener {
     static var open: (() -> Void)?
     static var openTask: ((String) -> Void)?
+    static var openResource: ((String) -> Void)?
 
     static func showMain() {
         StatusItemController.shared?.closePopover()

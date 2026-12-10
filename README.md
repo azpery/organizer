@@ -16,7 +16,8 @@ App macOS native (SwiftUI) pour organiser ses tâches pro et perso, suivre son t
 
 **Notes et idées**
 
-- **Notes** Markdown et **Artifacts** (liens vers des documents), rattachés aux tâches
+- **Réunions** : enregistrement du micro et du son de l'ordinateur, transcription sur l'appareil avec reconnaissance des voix (qui parle), sans tics de langage, résumé par Ollama
+- **Notes** Markdown et **Ressources** (liens, fichiers locaux, artifacts Claude), rattachés aux tâches
 - **Mind mapping** : cartes mentales au clavier, liées aux tâches et aux notes
 - **Assistant** : discussion avec un modèle local qui connaît tes tâches, ton agenda et tes notes, et peut agir (créer une tâche, lancer le chrono…)
 

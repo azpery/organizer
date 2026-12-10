@@ -228,7 +228,7 @@ struct TaskCard: View {
                     Label("\(linked)", systemImage: "paperclip")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .help("Notes et artifacts liés (double-clic pour les voir)")
+                        .help("Notes et ressources liées (double-clic pour les voir)")
                 }
                 Spacer(minLength: 0)
                 if let due = task.dueDate {

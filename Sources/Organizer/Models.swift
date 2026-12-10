@@ -286,6 +286,91 @@ struct ArtifactItem: Identifiable, Codable, Hashable {
     var labels: [String] = []
     var taskId: String? = nil
     var createdAt: Date = Date()
+
+    /// Turns whatever was typed, pasted or dropped into a storable link:
+    /// `/chemin`, `~/chemin` and `file://…` become a clean `file://` URL, a bare domain gets `https://`.
+    static func normalize(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.count > 1, let q = s.first, q == s.last, q == "\"" || q == "'" { s = String(s.dropFirst().dropLast()) }
+        if s.hasPrefix("/") || s.hasPrefix("~") {
+            return URL(fileURLWithPath: (s as NSString).expandingTildeInPath).standardizedFileURL.absoluteString
+        }
+        if s.lowercased().hasPrefix("file:") {
+            if let u = URL(string: s), u.isFileURL { return u.standardizedFileURL.absoluteString }
+            let path = s.replacingOccurrences(of: "^file:(//(localhost)?)?", with: "", options: [.regularExpression, .caseInsensitive])
+            return URL(fileURLWithPath: path.removingPercentEncoding ?? path).standardizedFileURL.absoluteString
+        }
+        if !s.isEmpty, !s.contains(":"), !s.contains(" "), s.contains(".") { return "https://" + s }
+        return s
+    }
+
+    var resolvedURL: URL? { URL(string: Self.normalize(url)) }
+    var isLocalFile: Bool { resolvedURL?.isFileURL ?? false }
+    /// Local file that has been moved or deleted since it was added.
+    var isMissing: Bool {
+        guard let u = resolvedURL, u.isFileURL else { return false }
+        return !FileManager.default.fileExists(atPath: u.path)
+    }
+
+    /// Short location shown under the title: host for a web link, `~/…` path for a file.
+    var location: String {
+        guard let u = resolvedURL else { return url }
+        return u.isFileURL ? (u.path as NSString).abbreviatingWithTildeInPath : (u.host ?? url)
+    }
+
+    /// Title proposed when a link is added without one.
+    static func suggestedTitle(for link: String) -> String {
+        guard let u = URL(string: normalize(link)) else { return "" }
+        guard u.isFileURL else { return u.host ?? "" }
+        let name = u.lastPathComponent
+        // index.html, README.md… say nothing: use the folder name instead.
+        let generic = ["index", "readme", "main", "default"]
+        if generic.contains(u.deletingPathExtension().lastPathComponent.lowercased()) {
+            let parent = u.deletingLastPathComponent().lastPathComponent
+            if !parent.isEmpty, parent != "/" { return "\(parent) · \(name)" }
+        }
+        return name
+    }
+
+    static func suggestedKind(for link: String) -> ArtifactKind {
+        guard let u = URL(string: normalize(link)) else { return .link }
+        if u.isFileURL { return .file }
+        if u.host?.hasSuffix("claude.ai") == true { return .artifact }
+        return .link
+    }
+
+    /// Local HTML pages are shown in the built-in reader rather than the browser.
+    var opensInViewer: Bool {
+        guard let u = resolvedURL, u.isFileURL else { return false }
+        return ["html", "htm", "xhtml"].contains(u.pathExtension.lowercased())
+    }
+    /// The built-in reader can also show web pages, on demand.
+    var canOpenInViewer: Bool {
+        guard let u = resolvedURL else { return false }
+        return opensInViewer || ["http", "https"].contains(u.scheme?.lowercased() ?? "")
+    }
+
+    @MainActor func open() {
+        if opensInViewer, !isMissing, WindowOpener.openResource != nil { return openInViewer() }
+        openExternally()
+    }
+
+    @MainActor func openInViewer() {
+        guard let open = WindowOpener.openResource else { return openExternally() }
+        open(id)
+    }
+
+    /// Default app: browser for links and HTML, Finder / the file's app otherwise.
+    func openExternally() {
+        guard let u = resolvedURL else { return }
+        if u.isFileURL, isMissing { NSSound.beep(); return }
+        NSWorkspace.shared.open(u)
+    }
+
+    func revealInFinder() {
+        guard let u = resolvedURL, u.isFileURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([u])
+    }
 }
 
 enum Palette {

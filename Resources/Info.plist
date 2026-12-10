@@ -16,6 +16,8 @@
     <key>NSAppleEventsUsageDescription</key><string>Organizer ouvre et lit tes notes et mails (Notes, Mail) pour les relier à tes tâches.</string>
     <key>NSCalendarsFullAccessUsageDescription</key><string>Organizer lit ton agenda pour planifier ta journée, calculer ton temps libre et préparer tes réunions.</string>
     <key>NSCalendarsUsageDescription</key><string>Organizer lit ton agenda pour planifier ta journée, calculer ton temps libre et préparer tes réunions.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Organizer enregistre ton micro pendant une réunion pour la transcrire, sur ton Mac uniquement.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Organizer transcrit tes réunions enregistrées, sur ton Mac uniquement.</string>
     <key>NSHumanReadableCopyright</key><string>Organizer</string>
 </dict>
 </plist>

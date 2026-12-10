@@ -25,6 +25,24 @@ enum Fmt {
         return String(format: "%d h %02d", m / 60, m % 60)
     }
 
+    /// Reads a duration typed by hand: "1h30", "1 h 30", "1:30", "1,5 h", "45 min", "45" (minutes).
+    static func parseDuration(_ raw: String) -> TimeInterval? {
+        let s = raw.lowercased().replacingOccurrences(of: ",", with: ".").replacingOccurrences(of: " ", with: "")
+        guard !s.isEmpty else { return nil }
+        func number(_ t: Substring) -> Double? { t.isEmpty ? 0 : Double(t) }
+        if let colon = s.firstIndex(of: ":") {
+            guard let h = Double(s[..<colon]), let m = number(s[s.index(after: colon)...]) else { return nil }
+            return h * 3600 + m * 60
+        }
+        if let h = s.firstIndex(of: "h") {
+            let rest = s[s.index(after: h)...].replacingOccurrences(of: "min", with: "").replacingOccurrences(of: "m", with: "")
+            guard let hours = Double(s[..<h]), let m = number(Substring(rest)) else { return nil }
+            return hours * 3600 + m * 60
+        }
+        let minutes = s.replacingOccurrences(of: "min", with: "").replacingOccurrences(of: "m", with: "")
+        return Double(minutes).map { $0 * 60 }
+    }
+
     static func hours(_ t: TimeInterval) -> String {
         String(format: "%.2f", t / 3600).replacingOccurrences(of: ".", with: ",")
     }

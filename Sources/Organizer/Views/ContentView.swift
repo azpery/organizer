@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case today, assistant, timer, board, backlog, mindmap, genart, notes, artifacts, reports, invoices, projects, clients, cleaner, settings
+    case today, assistant, timer, board, backlog, mindmap, genart, notes, meetings, artifacts, reports, invoices, projects, clients, cleaner, settings
     var id: Self { self }
 
     var title: String {
@@ -14,7 +14,8 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .mindmap: "Mind mapping"
         case .genart: "Generative art"
         case .notes: "Notes"
-        case .artifacts: "Artifacts"
+        case .meetings: "Réunions"
+        case .artifacts: "Ressources"
         case .reports: "Rapports"
         case .invoices: "Factures"
         case .clients: "Clients"
@@ -34,6 +35,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .mindmap: "point.3.connected.trianglepath.dotted"
         case .genart: "paintpalette"
         case .notes: "note.text"
+        case .meetings: "waveform"
         case .artifacts: "sparkles.rectangle.stack"
         case .reports: "chart.bar.xaxis"
         case .invoices: "doc.text"
@@ -59,7 +61,7 @@ struct ContentView: View {
         NavigationSplitView(columnVisibility: $columns) {
             List(selection: selection) {
                 Section("Organizer") {
-                    ForEach([SidebarItem.today, .assistant, .timer, .board, .backlog, .mindmap, .genart, .notes, .artifacts, .reports, .invoices]) { item in
+                    ForEach([SidebarItem.today, .assistant, .timer, .board, .backlog, .mindmap, .genart, .notes, .meetings, .artifacts, .reports, .invoices]) { item in
                         row(item)
                     }
                 }
@@ -83,6 +85,7 @@ struct ContentView: View {
                 case .mindmap: MindMapView()
                 case .genart: GenerativeArtView()
                 case .notes: NotesView()
+                case .meetings: MeetingsView()
                 case .artifacts: ArtifactsView()
                 case .reports: ReportsView()
                 case .invoices: InvoicesView()
@@ -111,6 +114,7 @@ struct ContentView: View {
         .onAppear {
             WindowOpener.open = { openWindow(id: "main") }
             WindowOpener.openTask = { openWindow(id: "task", value: $0) }
+            WindowOpener.openResource = { openWindow(id: "resource", value: $0) }
         }
         .overlay(alignment: .bottom) {
             if let toast = store.toast {
@@ -156,6 +160,7 @@ struct ContentView: View {
         case .backlog: store.tasks.filter { $0.status == .backlog && store.taskInFacets($0) }.count
         case .notes: store.notes.filter { store.inFacets($0.labels) }.count
         case .artifacts: store.artifacts.filter { store.inFacets($0.labels) }.count
+        case .meetings: store.meetings.filter { store.inFacets($0.labels) }.count
         case .mindmap: store.mindmaps.filter { store.inFacets($0.labels) }.count
         case .invoices: store.invoices.filter { $0.status == .sent }.count
         default: nil

@@ -95,9 +95,9 @@ struct TaskEditor: View {
                 let linkedNotes = store.notes.filter { $0.taskId == task.id }
                 let linkedArtifacts = store.artifacts.filter { $0.taskId == task.id }
                 if !linkedNotes.isEmpty || !linkedArtifacts.isEmpty {
-                    Section("Notes et artifacts liés") {
+                    Section("Notes et ressources liées") {
                         ForEach(linkedArtifacts) { a in
-                            Button { if let u = URL(string: a.url) { NSWorkspace.shared.open(u) } } label: {
+                            Button { a.open() } label: {
                                 Label(a.title, systemImage: a.kind.icon).foregroundStyle(a.kind.color)
                             }
                             .buttonStyle(.plain)

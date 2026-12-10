@@ -219,6 +219,12 @@ final class Database {
             PRAGMA user_version = 7;
             """)
         }
+        if version < 8 {
+            try exec("""
+            CREATE TABLE IF NOT EXISTS meetings (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+            PRAGMA user_version = 8;
+            """)
+        }
     }
 }
 

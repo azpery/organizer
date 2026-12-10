@@ -84,13 +84,13 @@ enum Ollama {
         return (json?["models"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }.sorted()
     }
 
-    static func chat(system: String, user: String, schema: [String: Any]? = nil) async throws -> String {
+    static func chat(system: String, user: String, schema: [String: Any]? = nil, model: String? = nil) async throws -> String {
         var req = URLRequest(url: URL(string: baseURL + "/api/chat")!)
         req.httpMethod = "POST"
         req.timeoutInterval = 300
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         var body: [String: Any] = [
-            "model": model,
+            "model": model.flatMap { $0.isEmpty ? nil : $0 } ?? Self.model,
             "stream": false,
             "think": false,
             "options": ["temperature": 0.3, "num_ctx": contextSize],
