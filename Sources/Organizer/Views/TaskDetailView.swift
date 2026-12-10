@@ -401,6 +401,14 @@ struct TaskDetailView: View {
                 }
             }
             .font(.caption).foregroundStyle(.secondary).frame(width: 240, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+            if diff >= 30 {
+                if let project = store.project(store.projectForTime(on: task)) {
+                    Text("Projet : \(project.name)").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Label("Tâche sans projet : ce temps n'apparaîtra pas dans les factures. Donne d'abord un projet à la tâche.", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange).frame(width: 240, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if let timeMessage {
                 Text(timeMessage).font(.caption).foregroundStyle(.orange).frame(width: 240, alignment: .leading).fixedSize(horizontal: false, vertical: true)
             }

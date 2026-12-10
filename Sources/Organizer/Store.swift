@@ -380,6 +380,15 @@ final class Store: ObservableObject {
         entries.removeAll { $0.id == id }
     }
 
+    /// Project that time spent on a task goes to (invoices only see time that has a project):
+    /// the task's project, else the one of its latest entries, else the only active project sharing a facet with it.
+    func projectForTime(on task: TaskItem) -> String? {
+        if let p = task.projectId { return p }
+        if let p = entries.first(where: { $0.taskId == task.id && $0.projectId != nil })?.projectId { return p }
+        let matching = projects.filter { p in !p.archived && !Set(p.labels).isDisjoint(with: task.labels) }
+        return matching.count == 1 ? matching[0].id : nil
+    }
+
     /// Sets by hand the total time spent on a task.
     /// More time: one "Ajustement manuel" entry ending now. Less time: taken from the most recent entries
     /// (shortened, or removed when used up); the running timer and invoiced entries are never touched.
@@ -390,7 +399,7 @@ final class Store: ObservableObject {
         let diff = (target - trackedTime(task: id)).rounded()
         if diff >= 30 {
             let end = Date()
-            upsertEntry(TimeEntry(description: "Ajustement manuel", projectId: t.projectId, taskId: id,
+            upsertEntry(TimeEntry(description: "Ajustement manuel", projectId: projectForTime(on: t), taskId: id,
                                   start: end.addingTimeInterval(-diff), end: end))
             return nil
         }
@@ -416,7 +425,7 @@ final class Store: ObservableObject {
         stopTimer()
         var projectId = projectId
         if let t = task(taskId) {
-            if projectId == nil { projectId = t.projectId }
+            if projectId == nil { projectId = projectForTime(on: t) }
             if t.status == .backlog || t.status == .todo { moveTask(t.id, to: .in_progress) }
         }
         let entry = TimeEntry(description: description, projectId: projectId, taskId: taskId, start: Date())
