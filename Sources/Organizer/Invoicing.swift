@@ -172,14 +172,15 @@ extension Store {
     }
 
     /// Builds a draft invoice from the time spent for a client over a period.
-    func buildInvoice(clientId: String, from: Date, to: Date, grouping: InvoiceGrouping = .task) throws -> Invoice {
+    /// With `lotByProject`, the lines of each project go into a lot named after it.
+    func buildInvoice(clientId: String, from: Date, to: Date, grouping: InvoiceGrouping = .task, lotByProject: Bool = false) throws -> Invoice {
         guard let c = client(clientId) else { throw APIError(404, "Client introuvable") }
         let list = billableEntries(clientId: clientId, from: from, to: to)
         guard !list.isEmpty else { throw APIError(400, "Aucun temps non facturé pour \(c.name) sur cette période") }
         let step = Double(max(1, Billing.roundingMinutes)) / 60
 
         var order: [String] = []
-        var groups: [String: (label: String, seconds: TimeInterval, rate: Double)] = [:]
+        var groups: [String: (label: String, seconds: TimeInterval, rate: Double, lot: String?)] = [:]
         for e in list {
             // time billed at different rates never shares a line
             let rate = rate(for: e)
@@ -204,14 +205,17 @@ extension Store {
                 label = Fmt.longDay(day)
             }
             key += "@\(rate)"
-            if groups[key] == nil { order.append(key); groups[key] = (label, 0, rate) }
+            let lot = lotByProject && grouping != .project ? project(e.projectId)?.name : nil
+            if let lot { key += "#" + lot }
+            if groups[key] == nil { order.append(key); groups[key] = (label, 0, rate, lot) }
             groups[key]!.seconds += e.duration
         }
         let lines = order.map { k -> InvoiceLine in
             let g = groups[k]!
             let hours = max(step, ((g.seconds / 3600) / step).rounded(.up) * step)
-            return InvoiceLine(description: g.label, quantity: hours, unit: "h", unitPrice: g.rate)
+            return InvoiceLine(description: g.label, quantity: hours, unit: "h", unitPrice: g.rate, lot: g.lot)
         }
+        .groupedByLot
         let issue = Date()
         var inv = Invoice(number: nextInvoiceNumber(for: issue), clientId: c.id)
         inv.issueDate = issue

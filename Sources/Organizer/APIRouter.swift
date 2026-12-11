@@ -63,8 +63,8 @@ final class APIRouter {
         "GET    /api/clients                 / POST {name, address?, email?, vat_number?, siret?, rate?, currency?, vat_mode?, projects?[]}",
         "PATCH  /api/clients/{id}",
         "GET    /api/invoices?status=&client=",
-        "POST   /api/invoices/generate       {client|client_id, from, to, grouping? (task|project|day)} brouillon depuis le temps",
-        "PATCH  /api/invoices/{id}           {status?, number?, notes?, lines?[{description, quantity, unit, unit_price}]}",
+        "POST   /api/invoices/generate       {client|client_id, from, to, grouping? (task|project|day), lots? (project : un lot par projet)} brouillon depuis le temps",
+        "PATCH  /api/invoices/{id}           {status?, number?, notes?, issue_date?, due_date?, lots?[{title, lines:[…]}] ou lines?[{description, quantity, unit?, unit_price?, lot?}]}",
         "POST   /api/invoices/{id}/pdf       {path?} → chemin du PDF",
         "DELETE /api/invoices/{id}",
         "GET    /api/quotes?status=&client=  devis (status : draft, sent, accepted, refused)",
@@ -442,7 +442,8 @@ final class APIRouter {
                 let cid = try resolveClient(body)
                 guard let from = parseDate(body["from"]), let to = parseDate(body["to"], endOfDay: true) else { throw APIError(400, "from et to requis") }
                 let grouping = InvoiceGrouping(rawValue: body["grouping"] as? String ?? "task") ?? .task
-                let inv = store.upsertInvoice(try store.buildInvoice(clientId: cid, from: from, to: to, grouping: grouping))
+                let inv = store.upsertInvoice(try store.buildInvoice(clientId: cid, from: from, to: to, grouping: grouping,
+                                                                    lotByProject: body["lots"] as? String == "project"))
                 return .json(encode(inv), status: 201)
             case ("PATCH", "invoices", let id?, nil):
                 guard var inv = store.invoice(id) else { throw APIError(404, "Facture introuvable") }
@@ -451,11 +452,7 @@ final class APIRouter {
                 if let v = body["notes"] as? String { inv.notes = v }
                 if let d = parseDate(body["issue_date"]) { inv.issueDate = d }
                 if let d = parseDate(body["due_date"]) { inv.dueDate = d }
-                if let lines = body["lines"] as? [[String: Any]] {
-                    inv.lines = lines.map { InvoiceLine(description: $0["description"] as? String ?? "", quantity: $0["quantity"] as? Double ?? 1,
-                                                        unit: $0["unit"] as? String ?? "h", unitPrice: $0["unit_price"] as? Double ?? 0,
-                                                        lot: ($0["lot"] as? String).flatMap { $0.isEmpty ? nil : $0 }) }.groupedByLot
-                }
+                if let lines = try parseLines(body, clientId: inv.clientId) { inv.lines = lines }
                 return .json(encode(store.upsertInvoice(inv)))
             case ("POST", "invoices", let id?, "pdf"):
                 guard let inv = store.invoice(id) else { throw APIError(404, "Facture introuvable") }
@@ -812,14 +809,21 @@ final class APIRouter {
         }
         if let v = b["vat_rate"] as? Double { q.vatRate = v > 1 ? v / 100 : v }
         if let v = b["currency"] as? String { q.currency = v.uppercased() }
+        if let lines = try parseLines(b, clientId: q.clientId) { q.lines = lines }
+    }
+
+    /// `lots: [{title, lines}]` or flat `lines` (optional `lot` on each); nil when the body has neither.
+    private func parseLines(_ b: [String: Any], clientId: String) throws -> [InvoiceLine]? {
         if let lots = b["lots"] as? [[String: Any]] {
-            q.lines = try lots.flatMap { lot -> [InvoiceLine] in
+            return try lots.flatMap { lot -> [InvoiceLine] in
                 guard let title = lot["title"] as? String, !title.trimmingCharacters(in: .whitespaces).isEmpty else { throw APIError(400, "lots : title requis pour chaque lot") }
-                return try (lot["lines"] as? [[String: Any]] ?? []).map { try line($0, lot: title, clientId: q.clientId) }
-            }
-        } else if let lines = b["lines"] as? [[String: Any]] {
-            q.lines = try lines.map { try line($0, lot: nil, clientId: q.clientId) }.groupedByLot
+                return try (lot["lines"] as? [[String: Any]] ?? []).map { try line($0, lot: title, clientId: clientId) }
+            }.groupedByLot
         }
+        if let lines = b["lines"] as? [[String: Any]] {
+            return try lines.map { try line($0, lot: nil, clientId: clientId) }.groupedByLot
+        }
+        return nil
     }
 
     /// Line of a quote or invoice from JSON; without unit_price, the rate of the task or project it names, else the client's.

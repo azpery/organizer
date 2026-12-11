@@ -49,6 +49,7 @@ struct InvoicesView: View {
             }
         }
         .navigationTitle("Factures")
+        .onAppear { if Demo.active, selectedId.isEmpty { selectedId = items.first?.id ?? "" } } // scripts/screenshots.sh
         .toolbar {
             Button { showNew = true } label: { Label("Nouvelle facture", systemImage: "plus") }
                 .disabled(store.clients.isEmpty)
@@ -114,6 +115,7 @@ struct NewInvoiceSheet: View {
     @State private var from: Date = ReportPreset.lastMonth.range().0
     @State private var to: Date = ReportPreset.lastMonth.range().1
     @State private var grouping: InvoiceGrouping = .task
+    @State private var lotByProject = false
     @State private var error: String?
 
     private var rangeEnd: Date { Calendar.app.date(byAdding: .day, value: 1, to: Calendar.app.startOfDay(for: to))! }
@@ -146,6 +148,9 @@ struct NewInvoiceSheet: View {
                     ForEach(InvoiceGrouping.allCases) { Text($0.label).tag($0) }
                 }
                 .pickerStyle(.segmented)
+                if grouping != .project, Set(entries.compactMap(\.projectId)).count > 1 {
+                    Toggle("Un lot par projet", isOn: $lotByProject)
+                }
                 Section {
                     LabeledContent("Temps non facturé", value: "\(Billing.number(hours, digits: 2)) h · \(entries.count) entrées")
                     LabeledContent("Taux horaire", value: rateLabel ?? "à définir (Réglages, client, projet ou tâche)")
@@ -160,7 +165,7 @@ struct NewInvoiceSheet: View {
                 Button("Annuler") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Créer le brouillon") {
                     do {
-                        let inv = try store.buildInvoice(clientId: clientId, from: Calendar.app.startOfDay(for: from), to: rangeEnd, grouping: grouping)
+                        let inv = try store.buildInvoice(clientId: clientId, from: Calendar.app.startOfDay(for: from), to: rangeEnd, grouping: grouping, lotByProject: lotByProject)
                         store.upsertInvoice(inv)
                         onCreate(inv)
                         dismiss()
@@ -247,12 +252,8 @@ struct InvoiceEditor: View {
                 }
                 Picker("Devise", selection: $inv.currency) { ForEach(["EUR", "CAD", "USD", "CHF", "GBP"], id: \.self) { Text($0).tag($0) } }
             }
-            Section {
-                InvoiceLineRows(lines: $inv.lines, currency: inv.currency,
-                                rate: store.client(inv.clientId).map(store.rate(for:)) ?? Billing.defaultRate)
-            } header: {
-                Text("Lignes (\(Billing.number(inv.hours)) h)")
-            }
+            LotLinesEditor(lines: $inv.lines, currency: inv.currency,
+                           rate: store.client(inv.clientId).map(store.rate(for:)) ?? Billing.defaultRate)
             Section("Totaux") {
                 LabeledContent("Total HT", value: Billing.money(inv.subtotal, inv.currency))
                 if inv.vatMode.appliesVAT { LabeledContent("TVA", value: Billing.money(inv.vat, inv.currency)) }
@@ -317,6 +318,94 @@ struct InvoiceLineRows: View {
         Button {
             lines.append(InvoiceLine(description: "", quantity: 1, unit: "h", unitPrice: rate, lot: lot))
         } label: { Label("Ajouter une ligne", systemImage: "plus") }
+    }
+}
+
+/// Lines of an invoice or a quote, organised in lots (sections of a Form). A lot lives on its lines (`InvoiceLine.lot`).
+struct LotLinesEditor: View {
+    @Binding var lines: [InvoiceLine]
+    let currency: String
+    /// Unit price of a new line.
+    let rate: Double
+
+    var body: some View {
+        let lots = lines.lots
+        let hours = lines.filter { $0.unit == "h" }.reduce(0) { $0 + $1.quantity }
+        ForEach(Array(lots.enumerated()), id: \.offset) { i, lot in
+            Section {
+                if !lot.title.isEmpty || lots.count > 1 {
+                    HStack(spacing: 10) {
+                        Image(systemName: "square.stack.3d.up").foregroundStyle(.secondary)
+                        TextField("Nom du lot", text: lotTitle(i), prompt: Text("Hors lot")).font(.headline).labelsHidden()
+                        Text(Billing.money(lot.subtotal, currency)).monospacedDigit().foregroundStyle(.secondary)
+                        Menu {
+                            Button("Monter") { moveLot(i, by: -1) }.disabled(i == 0)
+                            Button("Descendre") { moveLot(i, by: 1) }.disabled(i == lots.count - 1)
+                            Divider()
+                            Button("Dissoudre le lot (garder les lignes)") {
+                                var all = lots; all[i].title = ""; setLots(all)
+                            }
+                            .disabled(lot.title.isEmpty)
+                            Button("Supprimer le lot et ses lignes", role: .destructive) { setLots(lots.enumerated().filter { $0.offset != i }.map(\.element)) }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    }
+                }
+                InvoiceLineRows(lines: lotLines(i), currency: currency, rate: rate, lot: lot.title.isEmpty ? nil : lot.title)
+            } header: {
+                if i == 0 { Text(hours > 0 ? "Lots et lignes (\(Billing.number(hours)) h)" : "Lots et lignes") }
+            }
+        }
+        Section {
+            if lots.isEmpty {
+                Button { lines.append(InvoiceLine(description: "", quantity: 1, unit: "h", unitPrice: rate)) } label: { Label("Ajouter une ligne", systemImage: "plus") }
+            }
+            Button {
+                lines.append(InvoiceLine(description: "", quantity: 1, unit: "h", unitPrice: rate, lot: newLotName(lots)))
+            } label: { Label("Ajouter un lot", systemImage: "square.stack.3d.up") }
+        } header: {
+            if lots.isEmpty { Text("Lots et lignes") }
+        } footer: {
+            Text("Unité libre : h, j, forfait… Un lot regroupe des lignes sous un titre, avec son sous-total.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func setLots(_ lots: [LineLot]) {
+        lines = lots.flatMap { lot in lot.lines.map { var l = $0; l.lot = lot.title.isEmpty ? nil : lot.title; return l } }.groupedByLot
+    }
+
+    private func lotLines(_ i: Int) -> Binding<[InvoiceLine]> {
+        Binding(get: { let lots = lines.lots; return i < lots.count ? lots[i].lines : [] },
+                set: { new in
+                    var lots = lines.lots
+                    guard i < lots.count else { return }
+                    lots[i].lines = new
+                    setLots(lots)
+                })
+    }
+
+    private func lotTitle(_ i: Int) -> Binding<String> {
+        Binding(get: { let lots = lines.lots; return i < lots.count ? lots[i].title : "" },
+                set: { new in
+                    var lots = lines.lots
+                    // a name already used by another lot would merge the two while typing: ignore it
+                    guard i < lots.count, !lots.enumerated().contains(where: { $0.offset != i && $0.element.title == new }) else { return }
+                    lots[i].title = new
+                    setLots(lots)
+                })
+    }
+
+    private func moveLot(_ i: Int, by delta: Int) {
+        var lots = lines.lots
+        guard lots.indices.contains(i), lots.indices.contains(i + delta) else { return }
+        lots.swapAt(i, i + delta)
+        setLots(lots)
+    }
+
+    private func newLotName(_ lots: [LineLot]) -> String {
+        var n = lots.filter { !$0.title.isEmpty }.count + 1
+        while lots.contains(where: { $0.title == "Lot \(n)" }) { n += 1 }
+        return "Lot \(n)"
     }
 }
 
