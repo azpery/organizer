@@ -60,6 +60,9 @@ struct SettingsView: View {
     @AppStorage("billing.nextSeq") private var bNextSeq = 0
     @AppStorage("billing.rounding") private var bRounding = 15
     @AppStorage("billing.mentions") private var bMentions = ""
+    @AppStorage("billing.quoteTemplate") private var bQuoteTemplate = ""
+    @AppStorage("billing.quoteNextSeq") private var bQuoteNextSeq = 0
+    @AppStorage("billing.quoteValidity") private var bQuoteValidity = 30
 
     // Mail
     @AppStorage("mailEnabled") private var mailEnabled = true
@@ -388,8 +391,15 @@ struct SettingsView: View {
                     }
                     .fixedSize()
                 }
+                HStack {
+                    TextField("Format du n° de devis", text: $bQuoteTemplate, prompt: Text("D-{YYYY}-{SEQ3}")).frame(width: 260)
+                        .help("{YYYY} ou {YY} = année, {SEQ3} à {SEQ6} = compteur annuel")
+                    TextField("Prochain n° de devis (optionnel)", value: $bQuoteNextSeq, format: .number.grouping(.never)).frame(width: 280)
+                        .help("Le compteur des devis repart au moins de ce numéro (ex. 42 → D-2026-042)")
+                    Stepper("Devis valable \(bQuoteValidity) jours", value: $bQuoteValidity, in: 15...180, step: 15)
+                }
                 TextField("Mentions complémentaires", text: $bMentions, axis: .vertical).lineLimit(1...3)
-                Text("Numérotation : \(store.nextInvoiceNumber()) pour la prochaine facture. Les PDF sont rangés dans Documents › Factures.")
+                Text("Numérotation : \(store.nextInvoiceNumber()) pour la prochaine facture, \(store.nextQuoteNumber()) pour le prochain devis. Les PDF sont rangés dans Documents › Factures et Documents › Devis.")
                     .font(.caption).foregroundStyle(.secondary)
             } header: {
                 Label("Facturation", systemImage: "doc.text")

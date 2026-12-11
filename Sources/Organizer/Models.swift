@@ -71,6 +71,8 @@ struct Project: Identifiable, Codable, Hashable {
     var labels: [String] = []
     /// Billing client (Clients view).
     var clientId: String? = nil
+    /// Hourly rate of this project; nil = the client's rate.
+    var rate: Double? = nil
 }
 
 struct TaskItem: Identifiable, Codable, Hashable {
@@ -93,6 +95,8 @@ struct TaskItem: Identifiable, Codable, Hashable {
     var updatedAt: Date = Date()
     var completedAt: Date? = nil
     var clockifyId: String? = nil
+    /// Hourly rate of this task; nil = the project's rate, then the client's.
+    var rate: Double? = nil
 }
 
 struct TimeEntry: Identifiable, Codable, Hashable {
@@ -214,6 +218,56 @@ struct Invoice: Identifiable, Codable, Hashable {
     var vat: Double { vatMode.appliesVAT ? (subtotal * vatRate * 100).rounded() / 100 : 0 }
     var total: Double { subtotal + vat }
     var hours: Double { lines.filter { $0.unit == "h" }.reduce(0) { $0 + $1.quantity } }
+}
+
+enum QuoteStatus: String, Codable, CaseIterable, Identifiable {
+    case draft, sent, accepted, refused
+    var id: String { rawValue }
+    var label: String { switch self { case .draft: "Brouillon"; case .sent: "Envoyé"; case .accepted: "Accepté"; case .refused: "Refusé" } }
+    var color: Color { switch self { case .draft: .gray; case .sent: .blue; case .accepted: .green; case .refused: .red } }
+    var icon: String {
+        switch self { case .draft: "pencil.circle"; case .sent: "paperplane.fill"; case .accepted: "checkmark.seal.fill"; case .refused: "xmark.circle.fill" }
+    }
+}
+
+/// Quote (devis): free lines for a client, valid until a date; can be turned into a draft invoice.
+struct Quote: Identifiable, Codable, Hashable {
+    var id: String = UUID().uuidString
+    var number: String
+    var clientId: String
+    /// Subject of the quote, shown on the document.
+    var title: String = ""
+    var issueDate: Date = Date()
+    var validUntil: Date = Calendar.app.date(byAdding: .day, value: 30, to: Date())!
+    var lines: [InvoiceLine] = []
+    var vatRate: Double = 0.2
+    var vatMode: VatMode = .standard
+    var currency: String = "EUR"
+    var status: QuoteStatus = .draft
+    var notes: String = ""
+    /// Invoice created from this quote, if any.
+    var invoiceId: String? = nil
+    var createdAt: Date = Date()
+
+    var subtotal: Double { lines.reduce(0) { $0 + $1.total } }
+    var vat: Double { vatMode.appliesVAT ? (subtotal * vatRate * 100).rounded() / 100 : 0 }
+    var total: Double { subtotal + vat }
+    var hours: Double { lines.filter { $0.unit == "h" }.reduce(0) { $0 + $1.quantity } }
+    var expired: Bool { status == .sent && validUntil < Calendar.app.startOfDay(for: Date()) }
+
+    /// Same content as an invoice, to share the A4 layout (the due date carries the validity date).
+    var asInvoice: Invoice {
+        var inv = Invoice(number: number, clientId: clientId)
+        inv.id = id
+        inv.issueDate = issueDate
+        inv.dueDate = validUntil
+        inv.lines = lines
+        inv.vatRate = vatRate
+        inv.vatMode = vatMode
+        inv.currency = currency
+        inv.notes = notes
+        return inv
+    }
 }
 
 enum Facets {

@@ -25,7 +25,7 @@ curl -s -H "Authorization: Bearer $T" http://127.0.0.1:47821/api/tasks?status=to
 |---|---|
 | `GET /api/mindmaps` · `POST /api/mindmaps` {title, labels, children:[{text, task_id?, note_id?, collapsed?, children}]} · `GET/PATCH/DELETE /api/mindmaps/{id}` · `POST /api/mindmaps/{id}/nodes` | cartes mentales |
 | `GET /api/tasks?status=&context=&project=&label=&q=` | lister (status : backlog, todo, in_progress, almost_done (Presque terminé ↔ Jira « Revue en cours »), done ; plusieurs séparés par `,`) |
-| `POST /api/tasks` | créer `{title, project?, labels?, status?, context?, priority?, jira_key?, due_date?, estimate_minutes?, notes?}` |
+| `POST /api/tasks` | créer `{title, project?, labels?, status?, context?, priority?, jira_key?, due_date?, estimate_minutes?, rate?, notes?}` |
 | `POST /api/tasks/batch` | `{tasks: [...]}` |
 | `PATCH /api/tasks/{id}` | modifier (mêmes champs) ; `tracked_minutes` fixe le temps passé total (ajoute une entrée « Ajustement manuel », ou retire du temps aux entrées les plus récentes) |
 | `POST /api/tasks/{id}/move` | `{status}` |
@@ -46,6 +46,7 @@ curl -s -H "Authorization: Bearer $T" http://127.0.0.1:47821/api/tasks?status=to
 | `GET/POST /api/clients`, `PATCH /api/clients/{id}` | clients facturés (adresse, TVA, taux, devise, régime TVA, projets rattachés) |
 | `POST /api/invoices/generate {client, from, to, grouping?}` | brouillon de facture depuis le temps non facturé |
 | `GET /api/invoices`, `PATCH/DELETE /api/invoices/{id}`, `POST /api/invoices/{id}/pdf` | factures, statut, export PDF (Documents/Factures) |
+| `GET /api/quotes?status=&client=` · `POST /api/quotes {client, title?, lines:[{description, quantity, unit?, unit_price?, task_id?\|project?}], valid_until?\|valid_days?, notes?, number?, status?}` · `GET/PATCH/DELETE /api/quotes/{id\|numéro}` · `POST /api/quotes/{id}/pdf` · `POST /api/quotes/{id}/invoice` | devis (status : draft, sent, accepted, refused) ; `lines` remplace toutes les lignes (unité libre : h, j, forfait ; prix par défaut = taux de la tâche ou du projet cité, sinon du client) ; PDF dans Documents/Devis ; `/invoice` crée la facture brouillon et passe le devis en accepté |
 | `GET /api/meetings?label=&q=` · `GET /api/meetings/{id}` · `POST /api/meetings/start {title?, labels?, language?}` · `POST /api/meetings/stop` · `POST /api/meetings/{id}/summarize` · `POST /api/meetings/{id}/tasks {index?}` (actions → tâches) · `PATCH/DELETE /api/meetings/{id}` | réunions enregistrées : résumé, `segments` (qui parle, quand, texte brut + `clean`), `transcript` |
 | `GET/POST/PATCH/DELETE /api/time-entries` | entrées de temps (`start`, `end` ou `duration_minutes`, `task_id`, `project`) |
 | `POST /api/timer/start` / `stop`, `GET /api/timer` | chrono |
@@ -53,6 +54,7 @@ curl -s -H "Authorization: Bearer $T" http://127.0.0.1:47821/api/tasks?status=to
 | `POST /api/import/clockify {from?, to?}` | import Clockify |
 
 Notes :
+- Taux horaire : `rate` sur une tâche (`PATCH /api/tasks/{id}`), un projet (`PATCH /api/projects/{id}`) ou un client ; le plus précis l'emporte (tâche, puis projet, puis client, puis taux par défaut des réglages) ; `null` ou 0 = hérité ; `effective_rate` donne le taux appliqué. Une facture générée ne mélange jamais deux taux sur une même ligne.
 - `project` accepte le nom du projet (insensible à la casse) à la place de `project_id`.
 - Les facettes (`labels`) réutilisent l'orthographe existante sans tenir compte de la casse.
 - Une tâche avec `jira_key` (projet Jira configuré) répercute dans Jira ses changements de statut, de titre et d'échéance, si Jira est configuré.
@@ -76,7 +78,7 @@ pertinentes et `jira_key` si ça concerne un ticket. Les facettes pilotent tout 
 - `APIServer.swift` (Network.framework) + `APIRouter.swift` (routes JSON)
 - `ClockifyImporter.swift`, `JiraClient.swift` (import + push Jira)
 - `StatusItem.swift` : badge chrono dans la barre de menus (AppKit ; `MenuBarExtra` + `Text(.timer)` provoquait une boucle de layout)
-- `Invoicing.swift` : clients, numérotation F-AAAA-NNN, génération depuis le temps (arrondi), PDF A4 (ImageRenderer) ; les entrées facturées portent `invoice_id`
+- `Invoicing.swift` : clients, numérotation F-AAAA-NNN, génération depuis le temps (arrondi), PDF A4 (ImageRenderer) ; les entrées facturées portent `invoice_id` ; devis (`Quote`, table `quotes`, `Views/QuotesView.swift`) : lignes libres, même mise en page A4 (`InvoiceDocument(quote:)`), numérotation à part (`billing.quoteTemplate`, défaut D-AAAA-NNN, et `billing.quoteNextSeq` pour faire partir le compteur d'un numéro donné), `invoice(from:)` transforme un devis en facture brouillon
 - `Planner.swift` : suggestions du jour (score) + plan IA via Ollama (`qwen3:8b` par défaut)
 - `OllamaService.swift` : interrupteur Ollama (`brew services run/stop ollama`, jamais enregistré au login) ; `OllamaToggle` dans Réglages et l'Assistant
 - `GenerativeArt.swift` + `Views/GenerativeArtView.swift` : onglet Generative art (10 styles animables dessinés dans un `Canvas`, RNG à graine `SeededRNG`, palettes, export PNG / presse-papiers / fond d'écran)

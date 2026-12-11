@@ -16,7 +16,7 @@ final class APIRouter {
     static let endpoints: [String] = [
         "GET    /api/health",
         "GET    /api/projects",
-        "POST   /api/projects                {name, color?, client?, context?}",
+        "POST   /api/projects                {name, color?, client?, context?, rate?} (rate : taux horaire du projet, 0/null = celui du client)",
         "PATCH  /api/projects/{id}",
         "DELETE /api/projects/{id}",
         "GET    /api/tasks?status=&context=&project_id=&project=&label=&q=",
@@ -24,7 +24,7 @@ final class APIRouter {
         "POST   /api/labels                  {name} déclarer une facette",
         "PATCH  /api/labels/{name}           {name, position?} renommer / fusionner / réordonner",
         "DELETE /api/labels/{name}           retirer une facette (de toutes les tâches)",
-        "POST   /api/tasks                   {title, notes?, project_id?|project?, status?, context?, priority?, labels?, jira_key?, url?, due_date?, estimate_minutes?}",
+        "POST   /api/tasks                   {title, notes?, project_id?|project?, status?, context?, priority?, labels?, jira_key?, url?, due_date?, estimate_minutes?, rate?} (rate : taux horaire de la tâche, 0/null = celui du projet puis du client)",
         "POST   /api/tasks/batch             {tasks: [...]}",
         "POST   /api/tasks/{id}/jira         crée le ticket Jira et le relie",
         "POST   /api/ui/open/{id|CLÉ-n}      ouvrir la fiche d'une tâche dans l'app (ou une ressource par son id : page HTML locale → lecteur intégré)",
@@ -67,6 +67,13 @@ final class APIRouter {
         "PATCH  /api/invoices/{id}           {status?, number?, notes?, lines?[{description, quantity, unit, unit_price}]}",
         "POST   /api/invoices/{id}/pdf       {path?} → chemin du PDF",
         "DELETE /api/invoices/{id}",
+        "GET    /api/quotes?status=&client=  devis (status : draft, sent, accepted, refused)",
+        "POST   /api/quotes                  {client|client_id, title?, lines:[{description, quantity, unit?, unit_price?, task_id?|project?}] (sans unit_price : taux de la tâche, du projet, sinon du client), valid_until?|valid_days?, issue_date?, notes?, number?, status?, vat_mode?, vat_rate?, currency?}",
+        "GET    /api/quotes/{id|numéro}",
+        "PATCH  /api/quotes/{id|numéro}      mêmes champs ; lines remplace toutes les lignes",
+        "POST   /api/quotes/{id|numéro}/pdf  {path?} → chemin du PDF (Documents/Devis)",
+        "POST   /api/quotes/{id|numéro}/invoice  → facture brouillon avec les lignes du devis (devis accepté)",
+        "DELETE /api/quotes/{id|numéro}",
         "GET    /api/time-entries?from=&to=&project_id=&task_id=",
         "POST   /api/time-entries            {start, end?|duration_minutes?, description?, project_id?|project?, task_id?, tags?}",
         "PATCH  /api/time-entries/{id}",
@@ -458,6 +465,39 @@ final class APIRouter {
                 store.deleteInvoice(id)
                 return .json(["deleted": id])
 
+            // Quotes
+            case ("GET", "quotes", nil, nil):
+                var list = store.quotes
+                if let s = req.query["status"] { let wanted = Set(s.split(separator: ",").map(String.init)); list = list.filter { wanted.contains($0.status.rawValue) } }
+                if let c = req.query["client"] { list = list.filter { store.client($0.clientId)?.name.localizedCaseInsensitiveContains(c) == true } }
+                return .json(list.map(encode))
+            case ("POST", "quotes", nil, nil):
+                let cid = try resolveClient(body)
+                var q = try store.buildQuote(clientId: cid, issueDate: parseDate(body["issue_date"]) ?? Date())
+                try apply(body, to: &q)
+                return .json(encode(store.upsertQuote(q)), status: 201)
+            case ("GET", "quotes", let id?, nil):
+                guard let q = store.quote(id) else { throw APIError(404, "Devis introuvable") }
+                return .json(encode(q))
+            case ("PATCH", "quotes", let id?, nil):
+                guard var q = store.quote(id) else { throw APIError(404, "Devis introuvable") }
+                if body["client"] != nil || body["client_id"] != nil { q.clientId = try resolveClient(body) }
+                if let d = parseDate(body["issue_date"]) { q.issueDate = d }
+                try apply(body, to: &q)
+                return .json(encode(store.upsertQuote(q)))
+            case ("POST", "quotes", let id?, "pdf"):
+                guard let q = store.quote(id) else { throw APIError(404, "Devis introuvable") }
+                let url = try store.exportQuotePDF(q, to: (body["path"] as? String).map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) })
+                return .json(["path": url.path])
+            case ("POST", "quotes", let id?, "invoice"):
+                guard let q = store.quote(id) else { throw APIError(404, "Devis introuvable") }
+                let inv = try store.invoice(from: q)
+                return .json(["invoice": encode(inv), "quote": store.quote(q.id).map(encode) ?? [:]] as [String: Any], status: 201)
+            case ("DELETE", "quotes", let id?, nil):
+                guard let q = store.quote(id) else { throw APIError(404, "Devis introuvable") }
+                store.deleteQuote(q.id)
+                return .json(["deleted": q.id])
+
             // Everything for a facet
             case ("GET", "overview", nil, nil):
                 guard let label = req.query["label"], !label.isEmpty else { throw APIError(400, "label requis") }
@@ -632,6 +672,7 @@ final class APIRouter {
         if b.keys.contains("url") { t.url = (b["url"] as? String).flatMap { $0.isEmpty ? nil : $0 } }
         if b.keys.contains("due_date") { t.dueDate = parseDate(b["due_date"]) }
         if b.keys.contains("estimate_minutes") { t.estimateMinutes = b["estimate_minutes"] as? Int }
+        if b.keys.contains("rate") { t.rate = (b["rate"] as? Double).flatMap { $0 > 0 ? $0 : nil } }
         if let d = parseDate(b["completed_at"]) { t.completedAt = d }
     }
 
@@ -750,6 +791,52 @@ final class APIRouter {
          "projects": store.projects(of: c.id).map(\.name)]
     }
 
+    /// Quote fields shared by POST and PATCH (client and issue date are handled by the routes).
+    private func apply(_ b: [String: Any], to q: inout Quote) throws {
+        if let v = b["title"] as? String { q.title = v }
+        if let v = b["notes"] as? String { q.notes = v }
+        if let v = b["number"] as? String, !v.isEmpty { q.number = v }
+        if let s = b["status"] as? String {
+            guard let st = QuoteStatus(rawValue: s) else { throw APIError(400, "status : draft, sent, accepted, refused") }
+            q.status = st
+        }
+        if let d = parseDate(b["valid_until"]) { q.validUntil = d }
+        else if let days = b["valid_days"] as? Int { q.validUntil = Calendar.app.date(byAdding: .day, value: days, to: q.issueDate)! }
+        else if q.validUntil < q.issueDate {
+            q.validUntil = Calendar.app.date(byAdding: .day, value: Billing.quoteValidityDays, to: q.issueDate)!
+        }
+        if let v = b["vat_mode"] as? String {
+            guard let m = VatMode(rawValue: v) else { throw APIError(400, "vat_mode : standard, outsideEU, reverseChargeEU, franchise") }
+            q.vatMode = m
+        }
+        if let v = b["vat_rate"] as? Double { q.vatRate = v > 1 ? v / 100 : v }
+        if let v = b["currency"] as? String { q.currency = v.uppercased() }
+        if let lines = b["lines"] as? [[String: Any]] {
+            let client = store.client(q.clientId)
+            q.lines = try lines.map { l in
+                guard let d = l["description"] as? String, !d.isEmpty else { throw APIError(400, "lines : description requise pour chaque ligne") }
+                var project: Project?
+                if let name = l["project"] as? String {
+                    guard let p = store.projectNamed(name) else { throw APIError(404, "Projet introuvable : \(name)") }
+                    project = p
+                }
+                let rate = store.rate(task: store.task(l["task_id"] as? String), project: project, client: client)
+                return InvoiceLine(description: d, quantity: l["quantity"] as? Double ?? 1,
+                                   unit: l["unit"] as? String ?? "h", unitPrice: l["unit_price"] as? Double ?? rate)
+            }
+        }
+    }
+
+    private func encode(_ q: Quote) -> [String: Any] {
+        let inv = store.invoice(q.invoiceId)
+        return ["id": q.id, "number": q.number, "client": n(store.client(q.clientId)?.name), "client_id": q.clientId, "title": q.title,
+                "status": q.status.rawValue, "expired": q.expired, "issue_date": Fmt.isoDay(q.issueDate), "valid_until": Fmt.isoDay(q.validUntil),
+                "currency": q.currency, "vat_mode": q.vatMode.rawValue, "vat_rate": q.vatRate,
+                "subtotal": q.subtotal, "vat": q.vat, "total": q.total, "hours": q.hours, "notes": q.notes,
+                "lines": q.lines.map { ["description": $0.description, "quantity": $0.quantity, "unit": $0.unit, "unit_price": $0.unitPrice, "total": $0.total] as [String: Any] },
+                "invoice_id": n(inv?.id), "invoice_number": n(inv?.number)]
+    }
+
     private func encode(_ i: Invoice) -> [String: Any] {
         ["id": i.id, "number": i.number, "client": n(store.client(i.clientId)?.name), "client_id": i.clientId,
          "status": i.status.rawValue, "issue_date": Fmt.isoDay(i.issueDate), "due_date": Fmt.isoDay(i.dueDate),
@@ -805,6 +892,7 @@ final class APIRouter {
             p.context = c
         }
         if let v = b["archived"] as? Bool { p.archived = v }
+        if b.keys.contains("rate") { p.rate = (b["rate"] as? Double).flatMap { $0 > 0 ? $0 : nil } }
     }
 
     private func apply(_ b: [String: Any], to e: inout TimeEntry) throws {
@@ -875,14 +963,15 @@ final class APIRouter {
 
     private func encode(_ p: Project) -> [String: Any] {
         ["id": p.id, "name": p.name, "color": p.color, "client": n(p.client), "context": p.context.rawValue,
-         "archived": p.archived, "clockify_id": n(p.clockifyId), "labels": p.labels]
+         "archived": p.archived, "clockify_id": n(p.clockifyId), "labels": p.labels,
+         "rate": n(p.rate), "effective_rate": store.rate(project: p)]
     }
 
     private func encode(_ t: TaskItem) -> [String: Any] {
         ["id": t.id, "title": t.title, "notes": t.notes, "project_id": n(t.projectId),
          "project": n(store.project(t.projectId)?.name), "status": t.status.rawValue, "context": t.context.rawValue,
          "priority": t.priority, "labels": t.labels, "jira_key": n(t.jiraKey), "url": n(t.url), "due_date": n(t.dueDate.map(Fmt.iso)),
-         "estimate_minutes": n(t.estimateMinutes), "created_at": Fmt.iso(t.createdAt), "updated_at": Fmt.iso(t.updatedAt),
+         "estimate_minutes": n(t.estimateMinutes), "rate": n(t.rate), "effective_rate": store.rate(task: t), "created_at": Fmt.iso(t.createdAt), "updated_at": Fmt.iso(t.updatedAt),
          "completed_at": n(t.completedAt.map(Fmt.iso)), "tracked_seconds": Int(store.trackedTime(task: t.id)),
          "tracked": Fmt.hms(store.trackedTime(task: t.id)),
          "merge_requests": (store.mergeRequests[t.id] ?? []).map { mr in

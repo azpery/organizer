@@ -351,6 +351,7 @@ struct TaskDetailView: View {
                         .popover(isPresented: $editingTime, arrowEdge: .leading) { timeEditor(task, tracked: tracked) }
                         Spacer(minLength: 0)
                     }
+                    if let r = task.rate, r > 0 { detail("Taux horaire", "\(Billing.number(r)) / h") }
                     if let est = task.estimateMinutes, est > 0 {
                         detail("Estimation", Fmt.short(Double(est * 60)))
                         ProgressView(value: min(tracked / Double(est * 60), 1)).tint(tracked > Double(est * 60) ? .red : .accentColor)

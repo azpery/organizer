@@ -25,6 +25,39 @@ enum Billing {
     static var extraMentions: String { d.string(forKey: "billing.mentions") ?? "" }
     static var roundingMinutes: Int { d.object(forKey: "billing.rounding") as? Int ?? 15 }
 
+    /// Quotes have their own numbering: same placeholders as invoices, own counter and own "next number".
+    static var quoteTemplate: String {
+        let t = (d.string(forKey: "billing.quoteTemplate") ?? "").trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? "D-{YYYY}-{SEQ3}" : t
+    }
+    static var quoteNextSeqOverride: Int { d.integer(forKey: "billing.quoteNextSeq") }
+    static var quoteValidityDays: Int { d.object(forKey: "billing.quoteValidity") as? Int ?? 30 }
+
+    static var quotesFolder: URL {
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Devis", isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// Next number for a template: the yearly counter continues after the highest one in `used`,
+    /// and never goes below `startAt` (the "next number" setting).
+    static func nextNumber(template: String, used numbers: [String], startAt: Int, date: Date) -> String {
+        let year = Calendar.app.component(.year, from: date)
+        var template = template
+            .replacingOccurrences(of: "{YYYY}", with: String(year))
+            .replacingOccurrences(of: "{YY}", with: String(format: "%02d", year % 100))
+        var width = 3
+        for w in 1...8 where template.contains("{SEQ\(w)}") { width = w; template = template.replacingOccurrences(of: "{SEQ\(w)}", with: "{SEQ}") }
+        let parts = template.components(separatedBy: "{SEQ}")
+        let head = parts.first ?? "", tail = parts.count > 1 ? parts[1] : ""
+        let used = numbers.compactMap { n -> Int? in
+            guard n.hasPrefix(head), n.hasSuffix(tail), n.count == head.count + width + tail.count else { return nil }
+            return Int(n.dropFirst(head.count).dropLast(tail.count))
+        }
+        let next = max((used.max() ?? 0) + 1, startAt)
+        return head + String(format: "%0\(width)d", next) + tail
+    }
+
     static var invoicesFolder: URL {
         let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Factures", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -86,6 +119,17 @@ extension Store {
 
     func rate(for c: Client) -> Double { c.rate > 0 ? c.rate : Billing.defaultRate }
 
+    /// Hourly rate, most specific first: task, project, client of the project (or `client`), default rate.
+    func rate(task: TaskItem? = nil, project: Project? = nil, client fallback: Client? = nil) -> Double {
+        if let r = task?.rate, r > 0 { return r }
+        let p = project ?? self.project(task?.projectId)
+        if let r = p?.rate, r > 0 { return r }
+        if let c = client(p?.clientId) ?? fallback { return rate(for: c) }
+        return Billing.defaultRate
+    }
+
+    func rate(for e: TimeEntry) -> Double { rate(task: task(e.taskId), project: project(e.projectId)) }
+
     // MARK: Invoices
 
     func invoice(_ id: String?) -> Invoice? {
@@ -114,20 +158,7 @@ extension Store {
     }
 
     func nextInvoiceNumber(for date: Date = Date()) -> String {
-        let year = Calendar.app.component(.year, from: date)
-        var template = Billing.numberTemplate
-            .replacingOccurrences(of: "{YYYY}", with: String(year))
-            .replacingOccurrences(of: "{YY}", with: String(format: "%02d", year % 100))
-        var width = 3
-        for w in 1...8 where template.contains("{SEQ\(w)}") { width = w; template = template.replacingOccurrences(of: "{SEQ\(w)}", with: "{SEQ}") }
-        let parts = template.components(separatedBy: "{SEQ}")
-        let head = parts.first ?? "", tail = parts.count > 1 ? parts[1] : ""
-        let used = invoices.compactMap { inv -> Int? in
-            guard inv.number.hasPrefix(head), inv.number.hasSuffix(tail), inv.number.count == head.count + width + tail.count else { return nil }
-            return Int(inv.number.dropFirst(head.count).dropLast(tail.count))
-        }
-        let next = max((used.max() ?? 0) + 1, Billing.nextSeqOverride)
-        return head + String(format: "%0\(width)d", next) + tail
+        Billing.nextNumber(template: Billing.numberTemplate, used: invoices.map(\.number), startAt: Billing.nextSeqOverride, date: date)
     }
 
     /// Uninvoiced, finished entries of the client's projects in [from, to).
@@ -145,13 +176,14 @@ extension Store {
         guard let c = client(clientId) else { throw APIError(404, "Client introuvable") }
         let list = billableEntries(clientId: clientId, from: from, to: to)
         guard !list.isEmpty else { throw APIError(400, "Aucun temps non facturé pour \(c.name) sur cette période") }
-        let rate = rate(for: c)
         let step = Double(max(1, Billing.roundingMinutes)) / 60
 
         var order: [String] = []
-        var groups: [String: (label: String, seconds: TimeInterval, count: Int)] = [:]
+        var groups: [String: (label: String, seconds: TimeInterval, rate: Double)] = [:]
         for e in list {
-            let key: String
+            // time billed at different rates never shares a line
+            let rate = rate(for: e)
+            var key: String
             let label: String
             switch grouping {
             case .task:
@@ -171,14 +203,14 @@ extension Store {
                 key = "j:\(day.timeIntervalSince1970)"
                 label = Fmt.longDay(day)
             }
-            if groups[key] == nil { order.append(key); groups[key] = (label, 0, 0) }
+            key += "@\(rate)"
+            if groups[key] == nil { order.append(key); groups[key] = (label, 0, rate) }
             groups[key]!.seconds += e.duration
-            groups[key]!.count += 1
         }
         let lines = order.map { k -> InvoiceLine in
             let g = groups[k]!
             let hours = max(step, ((g.seconds / 3600) / step).rounded(.up) * step)
-            return InvoiceLine(description: g.label, quantity: hours, unit: "h", unitPrice: rate)
+            return InvoiceLine(description: g.label, quantity: hours, unit: "h", unitPrice: g.rate)
         }
         let issue = Date()
         var inv = Invoice(number: nextInvoiceNumber(for: issue), clientId: c.id)
@@ -193,17 +225,86 @@ extension Store {
         return inv
     }
 
+    // MARK: Quotes
+
+    func quote(_ id: String?) -> Quote? {
+        guard let id else { return nil }
+        return quotes.first { $0.id == id || $0.number.caseInsensitiveCompare(id) == .orderedSame }
+    }
+
+    @discardableResult
+    func upsertQuote(_ q: Quote) -> Quote {
+        do { try db.saveJSON("quotes", q, extra: ["number": q.number]) } catch { lastError = "\(error)" }
+        if let i = quotes.firstIndex(where: { $0.id == q.id }) { quotes[i] = q } else { quotes.append(q) }
+        quotes.sort { ($0.issueDate, $0.number) > ($1.issueDate, $1.number) }
+        return q
+    }
+
+    func deleteQuote(_ id: String) {
+        try? db.delete(table: "quotes", id: id)
+        quotes.removeAll { $0.id == id }
+    }
+
+    func nextQuoteNumber(for date: Date = Date()) -> String {
+        Billing.nextNumber(template: Billing.quoteTemplate, used: quotes.map(\.number), startAt: Billing.quoteNextSeqOverride, date: date)
+    }
+
+    /// New draft quote with the client's VAT regime and currency.
+    func buildQuote(clientId: String, title: String = "", lines: [InvoiceLine] = [], issueDate: Date = Date()) throws -> Quote {
+        guard let c = client(clientId) else { throw APIError(404, "Client introuvable") }
+        var q = Quote(number: nextQuoteNumber(for: issueDate), clientId: c.id)
+        q.title = title
+        q.issueDate = issueDate
+        q.validUntil = Calendar.app.date(byAdding: .day, value: Billing.quoteValidityDays, to: issueDate)!
+        q.lines = lines
+        q.vatMode = c.vatMode
+        q.currency = c.currency
+        return q
+    }
+
+    /// Draft invoice with the lines of the quote; the quote becomes accepted and remembers the invoice.
+    @discardableResult
+    func invoice(from quote: Quote) throws -> Invoice {
+        if let existing = invoice(quote.invoiceId) { throw APIError(409, "Ce devis a déjà donné la facture \(existing.number)") }
+        guard client(quote.clientId) != nil else { throw APIError(404, "Client introuvable") }
+        let issue = Date()
+        var inv = Invoice(number: nextInvoiceNumber(for: issue), clientId: quote.clientId)
+        inv.issueDate = issue
+        inv.dueDate = Calendar.app.date(byAdding: .day, value: Billing.paymentDays, to: issue)!
+        inv.lines = quote.lines.map { InvoiceLine(description: $0.description, quantity: $0.quantity, unit: $0.unit, unitPrice: $0.unitPrice) }
+        inv.vatRate = quote.vatRate
+        inv.vatMode = quote.vatMode
+        inv.currency = quote.currency
+        inv.notes = "Selon devis \(quote.number)" + (quote.title.isEmpty ? "" : " — \(quote.title)")
+        upsertInvoice(inv)
+        var q = quote
+        q.status = .accepted
+        q.invoiceId = inv.id
+        upsertQuote(q)
+        return inv
+    }
+
+    @discardableResult
+    func exportQuotePDF(_ q: Quote, to url: URL? = nil) throws -> URL {
+        let dest = url ?? Billing.quotesFolder.appendingPathComponent("\(q.number) – \(client(q.clientId)?.name ?? "client").pdf")
+        return try renderPDF(q.asInvoice, quote: q, to: dest)
+    }
+
     // MARK: PDF
 
     /// Renders the invoice to an A4 PDF (paginated) and returns its URL.
     @discardableResult
     func exportInvoicePDF(_ inv: Invoice, to url: URL? = nil) throws -> URL {
         let dest = url ?? Billing.invoicesFolder.appendingPathComponent("\(inv.number) – \(client(inv.clientId)?.name ?? "client").pdf")
+        return try renderPDF(inv, quote: nil, to: dest)
+    }
+
+    private func renderPDF(_ inv: Invoice, quote: Quote?, to dest: URL) throws -> URL {
         let pages = InvoiceDocument.paginate(inv)
         var box = CGRect(x: 0, y: 0, width: InvoiceDocument.pageSize.width, height: InvoiceDocument.pageSize.height)
         guard let ctx = CGContext(dest as CFURL, mediaBox: &box, nil) else { throw APIError(500, "Impossible de créer le PDF") }
         for (i, slice) in pages.enumerated() {
-            let page = InvoiceDocument(invoice: inv, client: client(inv.clientId), lines: slice, pageIndex: i, pageCount: pages.count)
+            let page = InvoiceDocument(invoice: inv, client: client(inv.clientId), lines: slice, pageIndex: i, pageCount: pages.count, quote: quote)
                 .environment(\.colorScheme, .light)
             let renderer = ImageRenderer(content: page)
             renderer.proposedSize = ProposedViewSize(InvoiceDocument.pageSize)
@@ -216,7 +317,7 @@ extension Store {
     }
 }
 
-/// A4 invoice page (also used as on-screen preview).
+/// A4 invoice page (also used as on-screen preview). With `quote`, the same layout becomes a quote.
 struct InvoiceDocument: View {
     static let pageSize = CGSize(width: 595, height: 842)
     static let firstPageLines = 14
@@ -227,6 +328,17 @@ struct InvoiceDocument: View {
     var lines: [InvoiceLine]? = nil
     var pageIndex = 0
     var pageCount = 1
+    /// Set when the document is a quote (`invoice` is then `quote.asInvoice`).
+    var quote: Quote? = nil
+
+    init(invoice: Invoice, client: Client?, lines: [InvoiceLine]? = nil, pageIndex: Int = 0, pageCount: Int = 1, quote: Quote? = nil) {
+        self.invoice = invoice; self.client = client; self.lines = lines
+        self.pageIndex = pageIndex; self.pageCount = pageCount; self.quote = quote
+    }
+
+    init(quote: Quote, client: Client?, lines: [InvoiceLine]? = nil, pageIndex: Int = 0, pageCount: Int = 1) {
+        self.init(invoice: quote.asInvoice, client: client, lines: lines, pageIndex: pageIndex, pageCount: pageCount, quote: quote)
+    }
 
     static func paginate(_ inv: Invoice) -> [[InvoiceLine]] {
         var pages: [[InvoiceLine]] = [Array(inv.lines.prefix(firstPageLines))]
@@ -248,7 +360,7 @@ struct InvoiceDocument: View {
         VStack(alignment: .leading, spacing: 0) {
             if pageIndex == 0 { header } else {
                 HStack {
-                    Text("Facture \(invoice.number)").font(.system(size: 11, weight: .semibold))
+                    Text("\(quote == nil ? "Facture" : "Devis") \(invoice.number)").font(.system(size: 11, weight: .semibold))
                     Spacer()
                     Text("Page \(pageIndex + 1) / \(pageCount)").font(.system(size: 9)).foregroundStyle(muted)
                 }
@@ -286,14 +398,20 @@ struct InvoiceDocument: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 4) {
-                    Text("FACTURE").font(.system(size: 20, weight: .bold)).kerning(2)
+                    Text(quote == nil ? "FACTURE" : "DEVIS").font(.system(size: 20, weight: .bold)).kerning(2)
                     Text("N° \(invoice.number)").font(.system(size: 11, weight: .semibold))
                     Text("Date : \(Fmt.date(invoice.issueDate))").font(.system(size: 9))
-                    Text("Échéance : \(Fmt.date(invoice.dueDate))").font(.system(size: 9))
+                    Text("\(quote == nil ? "Échéance" : "Valable jusqu'au") : \(Fmt.date(invoice.dueDate))").font(.system(size: 9))
                 }
             }
             HStack(alignment: .top) {
-                if let s = invoice.periodStart, let e = invoice.periodEnd {
+                if let q = quote, !q.title.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("OBJET").font(.system(size: 8, weight: .bold)).foregroundStyle(muted).kerning(1)
+                        Text(q.title).font(.system(size: 10)).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: 250, alignment: .leading)
+                } else if let s = invoice.periodStart, let e = invoice.periodEnd {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("PÉRIODE").font(.system(size: 8, weight: .bold)).foregroundStyle(muted).kerning(1)
                         Text("Du \(Fmt.date(s)) au \(Fmt.date(e))").font(.system(size: 10))
@@ -301,7 +419,7 @@ struct InvoiceDocument: View {
                 }
                 Spacer()
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("FACTURÉ À").font(.system(size: 8, weight: .bold)).foregroundStyle(muted).kerning(1)
+                    Text(quote == nil ? "FACTURÉ À" : "DESTINATAIRE").font(.system(size: 8, weight: .bold)).foregroundStyle(muted).kerning(1)
                     Text(client?.name ?? "Client").font(.system(size: 12, weight: .semibold))
                     if let a = client?.address, !a.isEmpty { Text(a).font(.system(size: 9)) }
                     if let v = client?.vatNumber, !v.isEmpty { Text("TVA \(v)").font(.system(size: 9)).foregroundStyle(muted) }
@@ -339,7 +457,7 @@ struct InvoiceDocument: View {
                 .padding(.vertical, 6)
                 Rectangle().fill(rule).frame(height: 0.75)
             }
-            if isLast {
+            if isLast, quote == nil || invoice.hours > 0 {
                 HStack {
                     Text("Total heures").fontWeight(.semibold).frame(maxWidth: .infinity, alignment: .leading)
                     Text("\(Billing.number(invoice.hours)) h").fontWeight(.semibold).frame(width: 50, alignment: .trailing)
@@ -380,12 +498,28 @@ struct InvoiceDocument: View {
         VStack(alignment: .leading, spacing: 6) {
             if let m = invoice.vatMode.mention { Text(m).font(.system(size: 9, weight: .semibold)) }
             if !invoice.notes.isEmpty { Text(invoice.notes).font(.system(size: 9)) }
-            if !Billing.iban.isEmpty {
-                Text("Règlement par virement — IBAN \(Billing.iban)\(Billing.bic.isEmpty ? "" : " — BIC \(Billing.bic)")")
-                    .font(.system(size: 9))
+            if quote != nil {
+                HStack(alignment: .top) {
+                    Text("Devis valable jusqu'au \(Fmt.date(invoice.dueDate)). Règlement à \(Billing.paymentDays) jours à réception de la facture.")
+                        .font(.system(size: 7.5)).foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 20)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("BON POUR ACCORD").font(.system(size: 8, weight: .bold)).foregroundStyle(muted).kerning(1)
+                        Text("Date, nom et signature").font(.system(size: 8)).foregroundStyle(muted)
+                        Spacer()
+                    }
+                    .padding(10)
+                    .frame(width: 230, height: 78, alignment: .topLeading)
+                    .overlay(Rectangle().stroke(Color(white: 0.82), lineWidth: 0.5))
+                }
+            } else {
+                if !Billing.iban.isEmpty {
+                    Text("Règlement par virement — IBAN \(Billing.iban)\(Billing.bic.isEmpty ? "" : " — BIC \(Billing.bic)")")
+                        .font(.system(size: 9))
+                }
+                Text("Paiement à \(Billing.paymentDays) jours, au plus tard le \(Fmt.date(invoice.dueDate)). Pas d'escompte pour paiement anticipé. En cas de retard, pénalités au taux de trois fois le taux d'intérêt légal et indemnité forfaitaire pour frais de recouvrement de 40 € (art. L441-10 du Code de commerce).")
+                    .font(.system(size: 7.5)).foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
             }
-            Text("Paiement à \(Billing.paymentDays) jours, au plus tard le \(Fmt.date(invoice.dueDate)). Pas d'escompte pour paiement anticipé. En cas de retard, pénalités au taux de trois fois le taux d'intérêt légal et indemnité forfaitaire pour frais de recouvrement de 40 € (art. L441-10 du Code de commerce).")
-                .font(.system(size: 7.5)).foregroundStyle(muted).fixedSize(horizontal: false, vertical: true)
             if !Billing.extraMentions.isEmpty {
                 Text(Billing.extraMentions).font(.system(size: 7.5)).foregroundStyle(muted)
             }

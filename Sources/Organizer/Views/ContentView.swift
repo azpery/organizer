@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case today, assistant, timer, board, backlog, mindmap, genart, notes, meetings, artifacts, reports, invoices, projects, clients, cleaner, settings
+    case today, assistant, timer, board, backlog, mindmap, genart, notes, meetings, artifacts, reports, invoices, quotes, projects, clients, cleaner, settings
     var id: Self { self }
 
     var title: String {
@@ -18,6 +18,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .artifacts: "Ressources"
         case .reports: "Rapports"
         case .invoices: "Factures"
+        case .quotes: "Devis"
         case .clients: "Clients"
         case .projects: "Projets"
         case .cleaner: "Nettoyage"
@@ -39,6 +40,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .artifacts: "sparkles.rectangle.stack"
         case .reports: "chart.bar.xaxis"
         case .invoices: "doc.text"
+        case .quotes: "doc.badge.ellipsis"
         case .clients: "person.2"
         case .projects: "folder"
         case .cleaner: "internaldrive"
@@ -61,7 +63,7 @@ struct ContentView: View {
         NavigationSplitView(columnVisibility: $columns) {
             List(selection: selection) {
                 Section("Organizer") {
-                    ForEach([SidebarItem.today, .assistant, .timer, .board, .backlog, .mindmap, .genart, .notes, .meetings, .artifacts, .reports, .invoices]) { item in
+                    ForEach([SidebarItem.today, .assistant, .timer, .board, .backlog, .mindmap, .genart, .notes, .meetings, .artifacts, .reports, .invoices, .quotes]) { item in
                         row(item)
                     }
                 }
@@ -89,6 +91,7 @@ struct ContentView: View {
                 case .artifacts: ArtifactsView()
                 case .reports: ReportsView()
                 case .invoices: InvoicesView()
+                case .quotes: QuotesView()
                 case .clients: ClientsView()
                 case .projects: ProjectsView()
                 case .cleaner: CleanerView()
@@ -163,6 +166,7 @@ struct ContentView: View {
         case .meetings: store.meetings.filter { store.inFacets($0.labels) }.count
         case .mindmap: store.mindmaps.filter { store.inFacets($0.labels) }.count
         case .invoices: store.invoices.filter { $0.status == .sent }.count
+        case .quotes: store.quotes.filter { $0.status == .sent }.count
         default: nil
         }
     }

@@ -69,6 +69,9 @@ struct TaskEditor: View {
                                    displayedComponents: .date)
                     }
                     TextField("Estimation (heures)", text: $estimateText, prompt: Text("ex. 2,5"))
+                    TextField("Taux horaire (HT)", value: $task.rate, format: .number,
+                              prompt: Text("\(Billing.number(store.rate(project: store.project(task.projectId)))) (projet ou client)"))
+                        .help("Laisse vide pour facturer au taux du projet, sinon du client")
                 }
                 Section("Jira") {
                     if task.jiraKey == nil && Jira.isConfigured && !Jira.projectKey.isEmpty {
@@ -159,6 +162,7 @@ struct TaskEditor: View {
         if !hasDue { t.dueDate = nil }
         let est = Double(estimateText.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces))
         t.estimateMinutes = est.map { Int(($0 * 60).rounded()) }
+        if let r = t.rate, r <= 0 { t.rate = nil }
         if t.jiraKey == nil, let key = Jira.detectKey(in: t.title) { t.jiraKey = key }
         if let key = t.jiraKey, t.url == nil { t.url = Jira.browseURL(key)?.absoluteString }
         let saved = store.upsertTask(t)

@@ -121,7 +121,11 @@ struct NewInvoiceSheet: View {
     var body: some View {
         let entries = clientId.isEmpty ? [] : store.billableEntries(clientId: clientId, from: Calendar.app.startOfDay(for: from), to: rangeEnd)
         let hours = entries.reduce(0) { $0 + $1.duration } / 3600
-        let rate = store.client(clientId).map(store.rate(for:)) ?? 0
+        let rates = Set(entries.map(store.rate(for:))).sorted()
+        let currency = store.client(clientId)?.currency ?? "EUR"
+        let rateLabel = rates.isEmpty ? (store.client(clientId).map(store.rate(for:)) ?? 0).nonZero.map { Billing.money($0, currency) }
+            : rates.count == 1 ? rates[0].nonZero.map { Billing.money($0, currency) }
+            : "de \(Billing.money(rates[0], currency)) à \(Billing.money(rates[rates.count - 1], currency))"
         VStack(spacing: 0) {
             Text("Nouvelle facture").font(.title2.weight(.semibold)).frame(maxWidth: .infinity, alignment: .leading).padding([.horizontal, .top], 22)
             Form {
@@ -144,8 +148,8 @@ struct NewInvoiceSheet: View {
                 .pickerStyle(.segmented)
                 Section {
                     LabeledContent("Temps non facturé", value: "\(Billing.number(hours, digits: 2)) h · \(entries.count) entrées")
-                    LabeledContent("Taux horaire", value: rate > 0 ? Billing.money(rate, store.client(clientId)?.currency ?? "EUR") : "à définir (Réglages ou client)")
-                    LabeledContent("Montant estimé HT", value: Billing.money(hours * rate, store.client(clientId)?.currency ?? "EUR"))
+                    LabeledContent("Taux horaire", value: rateLabel ?? "à définir (Réglages, client, projet ou tâche)")
+                    LabeledContent("Montant estimé HT", value: Billing.money(entries.reduce(0) { $0 + $1.duration / 3600 * store.rate(for: $1) }, currency))
                 }
                 if let error { Text(error).foregroundStyle(.red).font(.callout) }
             }
@@ -244,25 +248,8 @@ struct InvoiceEditor: View {
                 Picker("Devise", selection: $inv.currency) { ForEach(["EUR", "CAD", "USD", "CHF", "GBP"], id: \.self) { Text($0).tag($0) } }
             }
             Section {
-                ForEach($inv.lines) { $line in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        TextField("Désignation", text: $line.description, axis: .vertical).lineLimit(1...3)
-                        TextField("Qté", value: $line.quantity, format: .number.precision(.fractionLength(0...2)))
-                            .frame(width: 60).multilineTextAlignment(.trailing)
-                        TextField("", text: $line.unit).frame(width: 34)
-                        TextField("P.U.", value: $line.unitPrice, format: .number.precision(.fractionLength(0...2)))
-                            .frame(width: 80).multilineTextAlignment(.trailing)
-                        Text(Billing.money(line.total, inv.currency)).monospacedDigit().frame(width: 100, alignment: .trailing)
-                        Button { inv.lines.removeAll { $0.id == line.id } } label: { Image(systemName: "minus.circle.fill").foregroundStyle(.red) }
-                            .buttonStyle(.plain)
-                    }
-                    .labelsHidden()
-                }
-                .onMove { inv.lines.move(fromOffsets: $0, toOffset: $1) }
-                Button {
-                    inv.lines.append(InvoiceLine(description: "", quantity: 1, unit: "h",
-                                                 unitPrice: store.client(inv.clientId).map(store.rate(for:)) ?? Billing.defaultRate))
-                } label: { Label("Ajouter une ligne", systemImage: "plus") }
+                InvoiceLineRows(lines: $inv.lines, currency: inv.currency,
+                                rate: store.client(inv.clientId).map(store.rate(for:)) ?? Billing.defaultRate)
             } header: {
                 Text("Lignes (\(Billing.number(inv.hours)) h)")
             }
@@ -299,6 +286,35 @@ struct InvoiceEditor: View {
         } catch {
             store.showToast((error as? APIError)?.message ?? error.localizedDescription)
         }
+    }
+}
+
+/// Editable lines of an invoice or a quote (rows of a Form section).
+struct InvoiceLineRows: View {
+    @Binding var lines: [InvoiceLine]
+    let currency: String
+    /// Unit price of a new line.
+    let rate: Double
+
+    var body: some View {
+        ForEach($lines) { $line in
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                TextField("Désignation", text: $line.description, axis: .vertical).lineLimit(1...3)
+                TextField("Qté", value: $line.quantity, format: .number.precision(.fractionLength(0...2)))
+                    .frame(width: 60).multilineTextAlignment(.trailing)
+                TextField("", text: $line.unit).frame(width: 34)
+                TextField("P.U.", value: $line.unitPrice, format: .number.precision(.fractionLength(0...2)))
+                    .frame(width: 80).multilineTextAlignment(.trailing)
+                Text(Billing.money(line.total, currency)).monospacedDigit().frame(width: 100, alignment: .trailing)
+                Button { lines.removeAll { $0.id == line.id } } label: { Image(systemName: "minus.circle.fill").foregroundStyle(.red) }
+                    .buttonStyle(.plain)
+            }
+            .labelsHidden()
+        }
+        .onMove { lines.move(fromOffsets: $0, toOffset: $1) }
+        Button {
+            lines.append(InvoiceLine(description: "", quantity: 1, unit: "h", unitPrice: rate))
+        } label: { Label("Ajouter une ligne", systemImage: "plus") }
     }
 }
 
@@ -392,10 +408,14 @@ struct ClientCard: View {
                 HStack {
                     Label("\(Billing.number(billable.reduce(0) { $0 + $1.duration } / 3600)) h non facturées", systemImage: "clock")
                     Spacer()
-                    Text("\(store.invoices.filter { $0.clientId == client.id }.count) factures")
+                    Text("\(store.quotes.filter { $0.clientId == client.id }.count) devis · \(store.invoices.filter { $0.clientId == client.id }.count) factures")
                 }
                 .font(.callout).foregroundStyle(.secondary)
             }
         }
     }
+}
+
+private extension Double {
+    var nonZero: Double? { self > 0 ? self : nil }
 }

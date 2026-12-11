@@ -14,6 +14,7 @@ final class Store: ObservableObject {
     @Published var clients: [Client] = []
     @Published var mindmaps: [MindMap] = []
     @Published var invoices: [Invoice] = []
+    @Published var quotes: [Quote] = []
     /// Recorded meetings (transcript + summary), most recent first.
     @Published var meetings: [Meeting] = []
 
@@ -70,6 +71,7 @@ final class Store: ObservableObject {
                 .sorted { $0.updatedAt > $1.updatedAt }
             meetings = try db.loadJSON("meetings", as: Meeting.self).sorted { $0.startedAt > $1.startedAt }
             invoices = try db.loadJSON("invoices", as: Invoice.self).sorted { ($0.issueDate, $0.number) > ($1.issueDate, $1.number) }
+            quotes = try db.loadJSON("quotes", as: Quote.self).sorted { ($0.issueDate, $0.number) > ($1.issueDate, $1.number) }
         } catch {
             report(error)
         }

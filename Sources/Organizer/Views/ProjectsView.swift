@@ -105,6 +105,12 @@ struct ProjectCard: View {
                     set: { var p = project; p.client = $0.isEmpty ? nil : $0; store.upsertProject(p) }),
                     prompt: Text("Client"))
                     .textFieldStyle(.roundedBorder)
+                TextField("Taux horaire", value: Binding(
+                    get: { project.rate },
+                    set: { var p = project; p.rate = ($0 ?? 0) > 0 ? $0 : nil; store.upsertProject(p) }), format: .number,
+                    prompt: Text("Taux horaire : \(Billing.number(store.client(project.clientId).map(store.rate(for:)) ?? Billing.defaultRate)) (client)"))
+                    .textFieldStyle(.roundedBorder)
+                    .help("Laisse vide pour facturer au taux du client. Une tâche peut avoir son propre taux.")
                 HStack {
                     Picker("", selection: binding(\.context)) {
                         ForEach(WorkContext.allCases) { c in Label(c.label, systemImage: c.icon).tag(c) }

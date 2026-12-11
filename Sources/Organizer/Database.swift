@@ -225,6 +225,19 @@ final class Database {
             PRAGMA user_version = 8;
             """)
         }
+        if version < 9 {
+            try exec("""
+            CREATE TABLE IF NOT EXISTS quotes (id TEXT PRIMARY KEY, number TEXT NOT NULL, data TEXT NOT NULL);
+            PRAGMA user_version = 9;
+            """)
+        }
+        if version < 10 {
+            try exec("""
+            ALTER TABLE projects ADD COLUMN rate REAL;
+            ALTER TABLE tasks ADD COLUMN rate REAL;
+            PRAGMA user_version = 10;
+            """)
+        }
     }
 }
 
@@ -237,15 +250,15 @@ extension Database {
                 id: r.string("id")!, name: r.string("name") ?? "", color: r.string("color") ?? "#7A8CA3",
                 client: r.string("client"), context: WorkContext(rawValue: r.string("context") ?? "") ?? .pro,
                 archived: r.bool("archived"), clockifyId: r.string("clockify_id"),
-                labels: Self.decodeList(r.string("labels")), clientId: r.string("client_id"))
+                labels: Self.decodeList(r.string("labels")), clientId: r.string("client_id"), rate: r.double("rate"))
         }
     }
 
     func save(_ p: Project) throws {
         try run("""
-        INSERT OR REPLACE INTO projects (id, name, color, client, context, archived, clockify_id, labels, client_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, [p.id, p.name, p.color, p.client, p.context.rawValue, p.archived, p.clockifyId, Self.encodeList(p.labels), p.clientId])
+        INSERT OR REPLACE INTO projects (id, name, color, client, context, archived, clockify_id, labels, client_id, rate)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, [p.id, p.name, p.color, p.client, p.context.rawValue, p.archived, p.clockifyId, Self.encodeList(p.labels), p.clientId, p.rate])
     }
 
     func loadNotes() throws -> [Note] {
@@ -291,17 +304,17 @@ extension Database {
                 jiraKey: r.string("jira_key"), url: r.string("url"), dueDate: r.date("due_date"),
                 estimateMinutes: r.int("estimate_minutes"),
                 createdAt: r.date("created_at") ?? Date(), updatedAt: r.date("updated_at") ?? Date(),
-                completedAt: r.date("completed_at"), clockifyId: r.string("clockify_id"))
+                completedAt: r.date("completed_at"), clockifyId: r.string("clockify_id"), rate: r.double("rate"))
         }
     }
 
     func save(_ t: TaskItem) throws {
         try run("""
         INSERT OR REPLACE INTO tasks (id, title, notes, project_id, status, context, priority, labels, position,
-            jira_key, url, due_date, estimate_minutes, created_at, updated_at, completed_at, clockify_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            jira_key, url, due_date, estimate_minutes, created_at, updated_at, completed_at, clockify_id, rate)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, [t.id, t.title, t.notes, t.projectId, t.status.rawValue, t.context.rawValue, t.priority, Self.encodeList(t.labels), t.position,
-              t.jiraKey, t.url, t.dueDate, t.estimateMinutes, t.createdAt, t.updatedAt, t.completedAt, t.clockifyId])
+              t.jiraKey, t.url, t.dueDate, t.estimateMinutes, t.createdAt, t.updatedAt, t.completedAt, t.clockifyId, t.rate])
     }
 
     func loadEntries() throws -> [TimeEntry] {
