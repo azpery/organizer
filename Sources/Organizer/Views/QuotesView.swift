@@ -54,6 +54,7 @@ struct QuotesView: View {
             }
         }
         .navigationTitle("Devis")
+        .onAppear { if Demo.active, selectedId.isEmpty { selectedId = items.first?.id ?? "" } } // scripts/screenshots.sh
         .toolbar {
             Menu {
                 ForEach(store.clients) { c in
@@ -163,7 +164,7 @@ struct QuoteEditor: View {
                     VStack(spacing: 20) {
                         let pages = InvoiceDocument.paginate(q.asInvoice)
                         ForEach(Array(pages.enumerated()), id: \.offset) { i, slice in
-                            InvoiceDocument(quote: q, client: store.client(q.clientId), lines: slice, pageIndex: i, pageCount: pages.count)
+                            InvoiceDocument(quote: q, client: store.client(q.clientId), rows: slice, pageIndex: i, pageCount: pages.count)
                                 .environment(\.colorScheme, .light)
                                 .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
                         }
@@ -202,13 +203,39 @@ struct QuoteEditor: View {
                 }
                 Picker("Devise", selection: $q.currency) { ForEach(["EUR", "CAD", "USD", "CHF", "GBP"], id: \.self) { Text($0).tag($0) } }
             }
+            let lots = q.lines.lots
+            let rate = store.client(q.clientId).map(store.rate(for:)) ?? Billing.defaultRate
+            ForEach(Array(lots.enumerated()), id: \.offset) { i, lot in
+                Section {
+                    if !lot.title.isEmpty || lots.count > 1 {
+                        HStack(spacing: 10) {
+                            Image(systemName: "square.stack.3d.up").foregroundStyle(.secondary)
+                            TextField("Nom du lot", text: lotTitle(i), prompt: Text("Hors lot")).font(.headline).labelsHidden()
+                            Text(Billing.money(lot.subtotal, q.currency)).monospacedDigit().foregroundStyle(.secondary)
+                            Menu {
+                                Button("Monter") { moveLot(i, by: -1) }.disabled(i == 0)
+                                Button("Descendre") { moveLot(i, by: 1) }.disabled(i == lots.count - 1)
+                                Divider()
+                                Button("Supprimer le lot et ses lignes", role: .destructive) { setLots(lots.enumerated().filter { $0.offset != i }.map(\.element)) }
+                            } label: { Image(systemName: "ellipsis.circle") }
+                                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        }
+                    }
+                    InvoiceLineRows(lines: lotLines(i), currency: q.currency, rate: rate, lot: lot.title.isEmpty ? nil : lot.title)
+                } header: {
+                    if i == 0 { Text(q.hours > 0 ? "Lots et lignes (\(Billing.number(q.hours)) h)" : "Lots et lignes") }
+                }
+            }
             Section {
-                InvoiceLineRows(lines: $q.lines, currency: q.currency,
-                                rate: store.client(q.clientId).map(store.rate(for:)) ?? Billing.defaultRate)
-            } header: {
-                Text(q.hours > 0 ? "Lignes (\(Billing.number(q.hours)) h)" : "Lignes")
+                if lots.isEmpty {
+                    Button { q.lines.append(InvoiceLine(description: "", quantity: 1, unit: "h", unitPrice: rate)) } label: { Label("Ajouter une ligne", systemImage: "plus") }
+                }
+                Button {
+                    let name = newLotName(lots)
+                    q.lines.append(InvoiceLine(description: "", quantity: 1, unit: "h", unitPrice: rate, lot: name))
+                } label: { Label("Ajouter un lot", systemImage: "square.stack.3d.up") }
             } footer: {
-                Text("Unité libre : h, j, forfait…").font(.caption).foregroundStyle(.secondary)
+                Text("Unité libre : h, j, forfait… Un lot regroupe des lignes sous un titre, avec son sous-total.").font(.caption).foregroundStyle(.secondary)
             }
             Section("Totaux") {
                 LabeledContent("Total HT", value: Billing.money(q.subtotal, q.currency))
@@ -228,6 +255,46 @@ struct QuoteEditor: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    // MARK: Lots (stored on the lines: `InvoiceLine.lot`)
+
+    private func setLots(_ lots: [LineLot]) {
+        q.lines = lots.flatMap { lot in lot.lines.map { var l = $0; l.lot = lot.title.isEmpty ? nil : lot.title; return l } }
+    }
+
+    private func lotLines(_ i: Int) -> Binding<[InvoiceLine]> {
+        Binding(get: { let lots = q.lines.lots; return i < lots.count ? lots[i].lines : [] },
+                set: { new in
+                    var lots = q.lines.lots
+                    guard i < lots.count else { return }
+                    lots[i].lines = new
+                    setLots(lots)
+                })
+    }
+
+    private func lotTitle(_ i: Int) -> Binding<String> {
+        Binding(get: { let lots = q.lines.lots; return i < lots.count ? lots[i].title : "" },
+                set: { new in
+                    var lots = q.lines.lots
+                    // a name already used by another lot would merge the two while typing: ignore it
+                    guard i < lots.count, !lots.enumerated().contains(where: { $0.offset != i && $0.element.title == new }) else { return }
+                    lots[i].title = new
+                    setLots(lots)
+                })
+    }
+
+    private func moveLot(_ i: Int, by delta: Int) {
+        var lots = q.lines.lots
+        guard lots.indices.contains(i), lots.indices.contains(i + delta) else { return }
+        lots.swapAt(i, i + delta)
+        setLots(lots)
+    }
+
+    private func newLotName(_ lots: [LineLot]) -> String {
+        var n = lots.filter { !$0.title.isEmpty }.count + 1
+        while lots.contains(where: { $0.title == "Lot \(n)" }) { n += 1 }
+        return "Lot \(n)"
     }
 
     private func toInvoice() {

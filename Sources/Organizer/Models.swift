@@ -194,7 +194,32 @@ struct InvoiceLine: Identifiable, Codable, Hashable {
     var quantity: Double
     var unit: String = "h"
     var unitPrice: Double
+    /// Lot (section of a quote or invoice) the line belongs to; nil or empty = outside any lot.
+    var lot: String? = nil
     var total: Double { (quantity * unitPrice * 100).rounded() / 100 }
+    var lotName: String { lot ?? "" }
+}
+
+struct LineLot {
+    var title: String
+    var lines: [InvoiceLine]
+    var subtotal: Double { lines.reduce(0) { $0 + $1.total } }
+}
+
+extension Array where Element == InvoiceLine {
+    var hasLots: Bool { contains { !$0.lotName.isEmpty } }
+
+    /// Lines grouped by lot, in order of first appearance (title "" = lines outside any lot).
+    var lots: [LineLot] {
+        var out: [LineLot] = []
+        for l in self {
+            if let i = out.firstIndex(where: { $0.title == l.lotName }) { out[i].lines.append(l) } else { out.append(LineLot(title: l.lotName, lines: [l])) }
+        }
+        return out
+    }
+
+    /// Same lines, each lot's lines next to each other.
+    var groupedByLot: [InvoiceLine] { lots.flatMap(\.lines) }
 }
 
 struct Invoice: Identifiable, Codable, Hashable {

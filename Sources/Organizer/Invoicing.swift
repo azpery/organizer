@@ -271,7 +271,7 @@ extension Store {
         var inv = Invoice(number: nextInvoiceNumber(for: issue), clientId: quote.clientId)
         inv.issueDate = issue
         inv.dueDate = Calendar.app.date(byAdding: .day, value: Billing.paymentDays, to: issue)!
-        inv.lines = quote.lines.map { InvoiceLine(description: $0.description, quantity: $0.quantity, unit: $0.unit, unitPrice: $0.unitPrice) }
+        inv.lines = quote.lines.map { InvoiceLine(description: $0.description, quantity: $0.quantity, unit: $0.unit, unitPrice: $0.unitPrice, lot: $0.lot) }
         inv.vatRate = quote.vatRate
         inv.vatMode = quote.vatMode
         inv.currency = quote.currency
@@ -304,7 +304,7 @@ extension Store {
         var box = CGRect(x: 0, y: 0, width: InvoiceDocument.pageSize.width, height: InvoiceDocument.pageSize.height)
         guard let ctx = CGContext(dest as CFURL, mediaBox: &box, nil) else { throw APIError(500, "Impossible de créer le PDF") }
         for (i, slice) in pages.enumerated() {
-            let page = InvoiceDocument(invoice: inv, client: client(inv.clientId), lines: slice, pageIndex: i, pageCount: pages.count, quote: quote)
+            let page = InvoiceDocument(invoice: inv, client: client(inv.clientId), rows: slice, pageIndex: i, pageCount: pages.count, quote: quote)
                 .environment(\.colorScheme, .light)
             let renderer = ImageRenderer(content: page)
             renderer.proposedSize = ProposedViewSize(InvoiceDocument.pageSize)
@@ -317,6 +317,25 @@ extension Store {
     }
 }
 
+/// Row of the document table: a line, or the title / subtotal of a lot.
+struct DocRow: Identifiable {
+    enum Kind { case lot(String), line(InvoiceLine), subtotal(String, Double) }
+    let id: String
+    let kind: Kind
+
+    static func rows(_ lines: [InvoiceLine]) -> [DocRow] {
+        guard lines.hasLots else { return lines.map { DocRow(id: $0.id, kind: .line($0)) } }
+        let lots = lines.lots
+        var out: [DocRow] = []
+        for (i, lot) in lots.enumerated() {
+            if !lot.title.isEmpty { out.append(DocRow(id: "lot-\(i)", kind: .lot(lot.title))) }
+            out += lot.lines.map { DocRow(id: $0.id, kind: .line($0)) }
+            if !lot.title.isEmpty, lots.count > 1 { out.append(DocRow(id: "sub-\(i)", kind: .subtotal(lot.title, lot.subtotal))) }
+        }
+        return out
+    }
+}
+
 /// A4 invoice page (also used as on-screen preview). With `quote`, the same layout becomes a quote.
 struct InvoiceDocument: View {
     static let pageSize = CGSize(width: 595, height: 842)
@@ -325,24 +344,25 @@ struct InvoiceDocument: View {
 
     let invoice: Invoice
     let client: Client?
-    var lines: [InvoiceLine]? = nil
+    var rows: [DocRow]? = nil
     var pageIndex = 0
     var pageCount = 1
     /// Set when the document is a quote (`invoice` is then `quote.asInvoice`).
     var quote: Quote? = nil
 
-    init(invoice: Invoice, client: Client?, lines: [InvoiceLine]? = nil, pageIndex: Int = 0, pageCount: Int = 1, quote: Quote? = nil) {
-        self.invoice = invoice; self.client = client; self.lines = lines
+    init(invoice: Invoice, client: Client?, rows: [DocRow]? = nil, pageIndex: Int = 0, pageCount: Int = 1, quote: Quote? = nil) {
+        self.invoice = invoice; self.client = client; self.rows = rows
         self.pageIndex = pageIndex; self.pageCount = pageCount; self.quote = quote
     }
 
-    init(quote: Quote, client: Client?, lines: [InvoiceLine]? = nil, pageIndex: Int = 0, pageCount: Int = 1) {
-        self.init(invoice: quote.asInvoice, client: client, lines: lines, pageIndex: pageIndex, pageCount: pageCount, quote: quote)
+    init(quote: Quote, client: Client?, rows: [DocRow]? = nil, pageIndex: Int = 0, pageCount: Int = 1) {
+        self.init(invoice: quote.asInvoice, client: client, rows: rows, pageIndex: pageIndex, pageCount: pageCount, quote: quote)
     }
 
-    static func paginate(_ inv: Invoice) -> [[InvoiceLine]] {
-        var pages: [[InvoiceLine]] = [Array(inv.lines.prefix(firstPageLines))]
-        var rest = Array(inv.lines.dropFirst(firstPageLines))
+    static func paginate(_ inv: Invoice) -> [[DocRow]] {
+        let all = DocRow.rows(inv.lines)
+        var pages: [[DocRow]] = [Array(all.prefix(firstPageLines))]
+        var rest = Array(all.dropFirst(firstPageLines))
         while !rest.isEmpty {
             pages.append(Array(rest.prefix(otherPageLines)))
             rest = Array(rest.dropFirst(otherPageLines))
@@ -356,7 +376,7 @@ struct InvoiceDocument: View {
     private var isLast: Bool { pageIndex == pageCount - 1 }
 
     var body: some View {
-        let shown = lines ?? invoice.lines
+        let shown = rows ?? DocRow.rows(invoice.lines)
         VStack(alignment: .leading, spacing: 0) {
             if pageIndex == 0 { header } else {
                 HStack {
@@ -433,7 +453,7 @@ struct InvoiceDocument: View {
         .padding(.bottom, 22)
     }
 
-    private func table(_ shown: [InvoiceLine]) -> some View {
+    private func table(_ shown: [DocRow]) -> some View {
         let rule = Color(white: 0.82)
         return VStack(spacing: 0) {
             HStack {
@@ -446,15 +466,31 @@ struct InvoiceDocument: View {
             .foregroundStyle(muted)
             .padding(.vertical, 6)
             Rectangle().fill(ink).frame(height: 0.8)
-            ForEach(shown) { l in
-                HStack(alignment: .top) {
-                    Text(l.description).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                    Text("\(Billing.number(l.quantity)) \(l.unit)").frame(width: 50, alignment: .trailing)
-                    Text(Billing.money(l.unitPrice, invoice.currency)).frame(width: 70, alignment: .trailing)
-                    Text(Billing.money(l.total, invoice.currency)).frame(width: 80, alignment: .trailing)
+            ForEach(shown) { row in
+                switch row.kind {
+                case .lot(let title):
+                    Text(title).font(.system(size: 9.5, weight: .bold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 6).padding(.horizontal, 6)
+                        .background(Color(white: 0.94))
+                case .line(let l):
+                    HStack(alignment: .top) {
+                        Text(l.description).frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                        Text("\(Billing.number(l.quantity)) \(l.unit)").frame(width: 50, alignment: .trailing)
+                        Text(Billing.money(l.unitPrice, invoice.currency)).frame(width: 70, alignment: .trailing)
+                        Text(Billing.money(l.total, invoice.currency)).frame(width: 80, alignment: .trailing)
+                    }
+                    .font(.system(size: 9.5))
+                    .padding(.vertical, 6)
+                    .padding(.leading, invoice.lines.hasLots && !l.lotName.isEmpty ? 6 : 0)
+                case .subtotal(let title, let amount):
+                    HStack {
+                        Text("Sous-total \(title)").frame(maxWidth: .infinity, alignment: .trailing)
+                        Text(Billing.money(amount, invoice.currency)).frame(width: 80, alignment: .trailing)
+                    }
+                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(muted)
+                    .padding(.vertical, 6)
                 }
-                .font(.system(size: 9.5))
-                .padding(.vertical, 6)
                 Rectangle().fill(rule).frame(height: 0.75)
             }
             if isLast, quote == nil || invoice.hours > 0 {

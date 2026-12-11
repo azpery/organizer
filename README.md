@@ -24,7 +24,7 @@ App macOS native (SwiftUI) pour organiser ses tâches pro et perso, suivre son t
 **Facturation**
 
 - **Clients**, taux horaire par client, par projet ou par tâche, régimes de TVA ; brouillon de **facture** généré depuis le temps non facturé, export PDF
-- **Devis** à lignes libres (heures, jours, forfait), numérotation à part, export PDF, transformation en facture une fois accepté
+- **Devis** organisés en lots et lignes (heures, jours, forfait) avec sous-total par lot, numérotation à part, export PDF, transformation en facture une fois accepté
 
 **Intégrations** (toutes optionnelles, à configurer dans Réglages)
 

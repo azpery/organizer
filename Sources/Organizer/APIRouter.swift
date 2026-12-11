@@ -68,9 +68,9 @@ final class APIRouter {
         "POST   /api/invoices/{id}/pdf       {path?} → chemin du PDF",
         "DELETE /api/invoices/{id}",
         "GET    /api/quotes?status=&client=  devis (status : draft, sent, accepted, refused)",
-        "POST   /api/quotes                  {client|client_id, title?, lines:[{description, quantity, unit?, unit_price?, task_id?|project?}] (sans unit_price : taux de la tâche, du projet, sinon du client), valid_until?|valid_days?, issue_date?, notes?, number?, status?, vat_mode?, vat_rate?, currency?}",
+        "POST   /api/quotes                  {client|client_id, title?, lots:[{title, lines:[…]}] ou lines:[{description, quantity, unit?, unit_price?, lot?, task_id?|project?}] (sans unit_price : taux de la tâche, du projet, sinon du client), valid_until?|valid_days?, issue_date?, notes?, number?, status?, vat_mode?, vat_rate?, currency?}",
         "GET    /api/quotes/{id|numéro}",
-        "PATCH  /api/quotes/{id|numéro}      mêmes champs ; lines remplace toutes les lignes",
+        "PATCH  /api/quotes/{id|numéro}      mêmes champs ; lots ou lines remplace tout le contenu",
         "POST   /api/quotes/{id|numéro}/pdf  {path?} → chemin du PDF (Documents/Devis)",
         "POST   /api/quotes/{id|numéro}/invoice  → facture brouillon avec les lignes du devis (devis accepté)",
         "DELETE /api/quotes/{id|numéro}",
@@ -453,7 +453,8 @@ final class APIRouter {
                 if let d = parseDate(body["due_date"]) { inv.dueDate = d }
                 if let lines = body["lines"] as? [[String: Any]] {
                     inv.lines = lines.map { InvoiceLine(description: $0["description"] as? String ?? "", quantity: $0["quantity"] as? Double ?? 1,
-                                                        unit: $0["unit"] as? String ?? "h", unitPrice: $0["unit_price"] as? Double ?? 0) }
+                                                        unit: $0["unit"] as? String ?? "h", unitPrice: $0["unit_price"] as? Double ?? 0,
+                                                        lot: ($0["lot"] as? String).flatMap { $0.isEmpty ? nil : $0 }) }.groupedByLot
                 }
                 return .json(encode(store.upsertInvoice(inv)))
             case ("POST", "invoices", let id?, "pdf"):
@@ -811,20 +812,36 @@ final class APIRouter {
         }
         if let v = b["vat_rate"] as? Double { q.vatRate = v > 1 ? v / 100 : v }
         if let v = b["currency"] as? String { q.currency = v.uppercased() }
-        if let lines = b["lines"] as? [[String: Any]] {
-            let client = store.client(q.clientId)
-            q.lines = try lines.map { l in
-                guard let d = l["description"] as? String, !d.isEmpty else { throw APIError(400, "lines : description requise pour chaque ligne") }
-                var project: Project?
-                if let name = l["project"] as? String {
-                    guard let p = store.projectNamed(name) else { throw APIError(404, "Projet introuvable : \(name)") }
-                    project = p
-                }
-                let rate = store.rate(task: store.task(l["task_id"] as? String), project: project, client: client)
-                return InvoiceLine(description: d, quantity: l["quantity"] as? Double ?? 1,
-                                   unit: l["unit"] as? String ?? "h", unitPrice: l["unit_price"] as? Double ?? rate)
+        if let lots = b["lots"] as? [[String: Any]] {
+            q.lines = try lots.flatMap { lot -> [InvoiceLine] in
+                guard let title = lot["title"] as? String, !title.trimmingCharacters(in: .whitespaces).isEmpty else { throw APIError(400, "lots : title requis pour chaque lot") }
+                return try (lot["lines"] as? [[String: Any]] ?? []).map { try line($0, lot: title, clientId: q.clientId) }
             }
+        } else if let lines = b["lines"] as? [[String: Any]] {
+            q.lines = try lines.map { try line($0, lot: nil, clientId: q.clientId) }.groupedByLot
         }
+    }
+
+    /// Line of a quote or invoice from JSON; without unit_price, the rate of the task or project it names, else the client's.
+    private func line(_ l: [String: Any], lot: String?, clientId: String) throws -> InvoiceLine {
+        guard let d = l["description"] as? String, !d.isEmpty else { throw APIError(400, "lines : description requise pour chaque ligne") }
+        var project: Project?
+        if let name = l["project"] as? String {
+            guard let p = store.projectNamed(name) else { throw APIError(404, "Projet introuvable : \(name)") }
+            project = p
+        }
+        let rate = store.rate(task: store.task(l["task_id"] as? String), project: project, client: store.client(clientId))
+        let lot = (lot ?? l["lot"] as? String).flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0.trimmingCharacters(in: .whitespaces) }
+        return InvoiceLine(description: d, quantity: l["quantity"] as? Double ?? 1,
+                           unit: l["unit"] as? String ?? "h", unitPrice: l["unit_price"] as? Double ?? rate, lot: lot)
+    }
+
+    private func encode(_ l: InvoiceLine) -> [String: Any] {
+        ["description": l.description, "quantity": l.quantity, "unit": l.unit, "unit_price": l.unitPrice, "total": l.total, "lot": n(l.lot)]
+    }
+
+    private func encode(_ lots: [LineLot]) -> [[String: Any]] {
+        lots.map { ["title": $0.title, "subtotal": $0.subtotal, "lines": $0.lines.map(encode)] as [String: Any] }
     }
 
     private func encode(_ q: Quote) -> [String: Any] {
@@ -833,7 +850,7 @@ final class APIRouter {
                 "status": q.status.rawValue, "expired": q.expired, "issue_date": Fmt.isoDay(q.issueDate), "valid_until": Fmt.isoDay(q.validUntil),
                 "currency": q.currency, "vat_mode": q.vatMode.rawValue, "vat_rate": q.vatRate,
                 "subtotal": q.subtotal, "vat": q.vat, "total": q.total, "hours": q.hours, "notes": q.notes,
-                "lines": q.lines.map { ["description": $0.description, "quantity": $0.quantity, "unit": $0.unit, "unit_price": $0.unitPrice, "total": $0.total] as [String: Any] },
+                "lines": q.lines.map(encode), "lots": encode(q.lines.lots),
                 "invoice_id": n(inv?.id), "invoice_number": n(inv?.number)]
     }
 
@@ -842,7 +859,7 @@ final class APIRouter {
          "status": i.status.rawValue, "issue_date": Fmt.isoDay(i.issueDate), "due_date": Fmt.isoDay(i.dueDate),
          "period": [n(i.periodStart.map(Fmt.isoDay)), n(i.periodEnd.map(Fmt.isoDay))], "currency": i.currency,
          "vat_mode": i.vatMode.rawValue, "subtotal": i.subtotal, "vat": i.vat, "total": i.total, "hours": i.hours,
-         "lines": i.lines.map { ["description": $0.description, "quantity": $0.quantity, "unit": $0.unit, "unit_price": $0.unitPrice, "total": $0.total] as [String: Any] },
+         "lines": i.lines.map(encode), "lots": encode(i.lines.lots),
          "entries": i.entryIds.count]
     }
 

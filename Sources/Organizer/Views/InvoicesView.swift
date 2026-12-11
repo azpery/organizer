@@ -214,7 +214,7 @@ struct InvoiceEditor: View {
                     VStack(spacing: 20) {
                         let pages = InvoiceDocument.paginate(inv)
                         ForEach(Array(pages.enumerated()), id: \.offset) { i, slice in
-                            InvoiceDocument(invoice: inv, client: store.client(inv.clientId), lines: slice, pageIndex: i, pageCount: pages.count)
+                            InvoiceDocument(invoice: inv, client: store.client(inv.clientId), rows: slice, pageIndex: i, pageCount: pages.count)
                                 .environment(\.colorScheme, .light)
                                 .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
                         }
@@ -295,6 +295,8 @@ struct InvoiceLineRows: View {
     let currency: String
     /// Unit price of a new line.
     let rate: Double
+    /// Lot given to a new line.
+    var lot: String? = nil
 
     var body: some View {
         ForEach($lines) { $line in
@@ -313,7 +315,7 @@ struct InvoiceLineRows: View {
         }
         .onMove { lines.move(fromOffsets: $0, toOffset: $1) }
         Button {
-            lines.append(InvoiceLine(description: "", quantity: 1, unit: "h", unitPrice: rate))
+            lines.append(InvoiceLine(description: "", quantity: 1, unit: "h", unitPrice: rate, lot: lot))
         } label: { Label("Ajouter une ligne", systemImage: "plus") }
     }
 }
